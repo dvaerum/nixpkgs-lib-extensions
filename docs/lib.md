@@ -465,8 +465,8 @@ declareZfsRootDisk :: Attribute -> Module
   `enableEncryption` above: `dmidecode` on `x86_64-linux`,
   `/proc/cpuinfo`'s `Serial` on `aarch64-linux`). A string replaces
   that dispatch entirely, on ANY platform: a POSIX-sh snippet (no
-  `[[`, no `$'...'` -- it may run under busybox ash, in the
-  script-initrd context) that sets the shell variable `KEY` to the
+  `[[`, no `$'...'` -- it also runs in `preCreateHook`, in an
+  arbitrary installer environment) that sets the shell variable `KEY` to the
   key material. Use it to support a platform with no predefined
   source, or to key the pool to something other than this function's
   default choice. `enableEncryption = true` on a platform that is

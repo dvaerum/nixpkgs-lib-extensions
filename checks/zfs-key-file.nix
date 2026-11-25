@@ -1,10 +1,10 @@
 # Behavior test for declareZfsRootDisk's encryption key file, run by
 # `nix flake check`. No VM and no ZFS needed.
 #
-# The key file (/tmp/secrets/zpool.key) is written in THREE places: at pool
-# creation (the zpool's preCreateHook) and at boot by either initrd flavor.
-# The passphrase `zpool create` stores is what `zfs load-key` has to
-# reproduce, so all three must write byte-identical files -- and they had
+# The key file (/tmp/secrets/zpool.key) is written in TWO places: at pool
+# creation (the zpool's preCreateHook) and at boot by the initrd's key-file
+# service. The passphrase `zpool create` stores is what `zfs load-key` has to
+# reproduce, so both must write byte-identical files -- and they had
 # drifted once already (a here-string appends a newline, `echo -n` does not).
 #
 # The REAL generated scripts are exercised, not a copy of them: they are
@@ -19,7 +19,7 @@
 # string read, driving declareZfsRootDisk's own platform dispatch -- the
 # same technique checks/zfs-root-disk.nix's `unsupported-system-throws`
 # already relies on), while every binary actually EXECUTED below (bash,
-# busybox, this runCommand itself) stays on the check's real, native pkgs
+# this runCommand itself) stays on the check's real, native pkgs
 # throughout. Real aarch64 execution/emulation is never needed: the
 # generated aarch64 snippet is plain POSIX shell + awk reading a file, no
 # aarch64-specific binary involved at all.
@@ -28,7 +28,7 @@
 # `keyformat=passphrase` key file is a separate question, answered in a VM by
 # `nix build .#zfs-newline-probe`: it does (a single trailing newline is
 # stripped). So this check is about determinism, not about rescuing a broken
-# pool -- it keeps the three writers from depending on that ZFS detail.
+# pool -- it keeps the two writers from depending on that ZFS detail.
 { pkgs, myLib }:
 let
   lib = pkgs.lib;
@@ -51,16 +51,14 @@ let
     })
       {
         inherit pkgs lib;
-        config.boot.initrd.systemd.enable = true;
       };
 
-  # The three writers. The two initrd ones sit behind `lib.mkIf`, so the
-  # string lives under `.content`.
+  # The two writers. The initrd one sits behind `lib.mkIf`, so the string
+  # lives under `.content`.
   writers = {
     pool-create = module.disko.devices.zpool."zroot-testhost".preCreateHook;
     systemd-initrd =
       module.boot.initrd.systemd.content.services."zfs-key-file-setup-zroot-testhost".script;
-    script-initrd = module.boot.initrd.postDeviceCommands.content;
   };
 
   # Precise substitutions: a loose `[^ ]*dmidecode` would also swallow the
@@ -72,18 +70,13 @@ let
         -e "s|nix --extra-experimental-features 'nix-command flakes' run nixpkgs#dmidecode --|${stubBin}|g" \
         -e "s|/tmp/secrets|$work/secrets|g"'';
 
-  # The script-initrd writer runs under busybox ash on a real machine, so
-  # it is exercised under busybox ash here too (the other two get bash,
-  # like their real contexts: disko's install shell and systemd's script).
-  interpreterFor = name: if name == "script-initrd" then "${pkgs.busybox}/bin/ash" else "bash";
-
   # Run one writer on a clean slate and check the bytes it produced.
   runOne = name: text: ''
     echo "=== writer: ${name}"
     work="$TMPDIR/${name}"
     mkdir -p "$work"
     sed ${sedArgs} ${pkgs.writeText "writer-${name}.sh" text} > "$work/run.sh"
-    ( cd "$work" && ${interpreterFor name} ./run.sh )
+    ( cd "$work" && bash ./run.sh )
 
     key="$work/secrets/zpool.key"
     # EXACTLY the uuid: no trailing newline, nothing else
@@ -113,11 +106,9 @@ let
   # Junk dmidecode output (empty, "Not Settable"/"Not Present", the
   # all-zeros and 03000200-0400-0500 placeholders) must never become a key:
   # the writers refuse LOUDLY. The systemd-initrd writer exits nonzero (the
-  # unit fails); the script-initrd wrapper contains that exit in a subshell
-  # -- this code is part of stage-1 init, a bare exit would kill PID 1 --
-  # and reports on stderr instead; the pool-create writer exits nonzero,
-  # ABORTING the disko install (the desired behavior: better no pool than
-  # one keyed to junk). None of them writes a key file.
+  # unit fails); the pool-create writer exits nonzero, ABORTING the disko
+  # install (the desired behavior: better no pool than one keyed to junk).
+  # Neither writes a key file.
   junkStub =
     junk:
     pkgs.writeShellScriptBin "dmidecode" ''
@@ -134,17 +125,6 @@ let
     ( cd "$work" && bash ./run.sh ) 2> "$work/err" || rc=$?
     [ "$rc" -ne 0 ]
     grep -q "refusing" "$work/err"
-    [ ! -e "$work/secrets/zpool.key" ]
-
-    echo "=== junk uuid (${slug}): script-initrd wrapper stays alive"
-    work="$TMPDIR/junk-script-${slug}"
-    mkdir -p "$work"
-    sed ${sedArgs} \
-        -e "s|${stubBin}|${junkStub junk}/bin/dmidecode|g" \
-        ${pkgs.writeText "junk-script-writer-${slug}.sh" writers.script-initrd} > "$work/run.sh"
-    # rc MUST be 0: in the real script initrd this code is part of init
-    ( cd "$work" && ${pkgs.busybox}/bin/ash ./run.sh ) 2> "$work/err"
-    grep -q "will remain locked" "$work/err"
     [ ! -e "$work/secrets/zpool.key" ]
 
     echo "=== junk uuid (${slug}): pool-create writer aborts the install"
@@ -176,7 +156,7 @@ let
     printf '%s' '${uuid}' | cmp - "$work/secrets/zpool.key"
   '';
 
-  # ── aarch64-linux: same three writers, keyed off /proc/cpuinfo's Serial
+  # ── aarch64-linux: same two writers, keyed off /proc/cpuinfo's Serial
   # field instead of dmidecode. See the top-of-file comment for why
   # `aarch64Pkgs` is safe to use without any real aarch64 execution. ──
   aarch64Pkgs = pkgs // {
@@ -196,14 +176,12 @@ let
       {
         pkgs = aarch64Pkgs;
         inherit lib;
-        config.boot.initrd.systemd.enable = true;
       };
 
   writersAarch64 = {
     pool-create = moduleAarch64.disko.devices.zpool."zroot-testhost".preCreateHook;
     systemd-initrd =
       moduleAarch64.boot.initrd.systemd.content.services."zfs-key-file-setup-zroot-testhost".script;
-    script-initrd = moduleAarch64.boot.initrd.postDeviceCommands.content;
   };
 
   # A plausible /proc/cpuinfo `Serial` value -- the field format (including
@@ -239,7 +217,7 @@ let
     work="$TMPDIR/aarch64-${name}"
     mkdir -p "$work"
     sed ${sedArgsAarch64 (fakeCpuinfo serial)} ${pkgs.writeText "writer-aarch64-${name}.sh" text} > "$work/run.sh"
-    ( cd "$work" && ${interpreterFor name} ./run.sh )
+    ( cd "$work" && bash ./run.sh )
 
     key="$work/secrets/zpool.key"
     # EXACTLY the serial: no trailing newline, nothing else
@@ -263,15 +241,6 @@ let
     ( cd "$work" && bash ./run.sh ) 2> "$work/err" || rc=$?
     [ "$rc" -ne 0 ]
     grep -q "refusing" "$work/err"
-    [ ! -e "$work/secrets/zpool.key" ]
-
-    echo "=== junk cpuinfo (${slug}): script-initrd wrapper stays alive"
-    work="$TMPDIR/junk-script-aarch64-${slug}"
-    mkdir -p "$work"
-    sed ${sedArgsAarch64 cpuinfoPath} ${pkgs.writeText "junk-script-writer-aarch64-${slug}.sh" writersAarch64.script-initrd} > "$work/run.sh"
-    # rc MUST be 0: in the real script initrd this code is part of init
-    ( cd "$work" && ${pkgs.busybox}/bin/ash ./run.sh ) 2> "$work/err"
-    grep -q "will remain locked" "$work/err"
     [ ! -e "$work/secrets/zpool.key" ]
   '';
 in
@@ -304,9 +273,8 @@ pkgs.runCommand "zfs-key-file-test"
     ${junkCase "zeros" "00000000-0000-0000-0000-000000000000"}
     ${junkCase "dell-placeholder" "03000200-0400-0500-0006-000700080009"}
 
-    # THE invariant: pool creation and both boot paths agree byte for byte
+    # THE invariant: pool creation and the boot path agree byte for byte
     cmp "$TMPDIR/bytes-pool-create" "$TMPDIR/bytes-systemd-initrd"
-    cmp "$TMPDIR/bytes-pool-create" "$TMPDIR/bytes-script-initrd"
 
     # ── aarch64-linux: same writers, same invariants, keyed off
     # /proc/cpuinfo's Serial instead of dmidecode ──
@@ -316,7 +284,6 @@ pkgs.runCommand "zfs-key-file-test"
     ${junkCaseAarch64 "zeros" (fakeCpuinfo "0000000000000000")}
 
     cmp "$TMPDIR/bytes-aarch64-pool-create" "$TMPDIR/bytes-aarch64-systemd-initrd"
-    cmp "$TMPDIR/bytes-aarch64-pool-create" "$TMPDIR/bytes-aarch64-script-initrd"
 
     # a leftover regular FILE where the folder belongs is removed (mkdir would
     # otherwise fail)

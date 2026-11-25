@@ -216,8 +216,8 @@
     : `enableEncryption` above: `dmidecode` on `x86_64-linux`,
     : `/proc/cpuinfo`'s `Serial` on `aarch64-linux`). A string replaces
     : that dispatch entirely, on ANY platform: a POSIX-sh snippet (no
-    : `[[`, no `$'...'` -- it may run under busybox ash, in the
-    : script-initrd context) that sets the shell variable `KEY` to the
+    : `[[`, no `$'...'` -- it also runs in `preCreateHook`, in an
+    : arbitrary installer environment) that sets the shell variable `KEY` to the
     : key material. Use it to support a platform with no predefined
     : source, or to key the pool to something other than this function's
     : default choice. `enableEncryption = true` on a platform that is
@@ -258,14 +258,9 @@
       extraDatasets ? { },
       usingDiskoZfs ? null,
     }:
-    # Returns a module function (valid in `imports`) so the actual initrd
-    # (initial ramdisk -- the small environment that runs before the real
-    # root filesystem, here `/`, is mounted; NixOS builds it as either a
-    # systemd service tree or a legacy shell-script chain, the "flavor"
-    # referenced throughout this file) type can be read from `config`,
-    # `pkgs` & `lib` instead of having to pass them as arguments.
+    # Returns a module function (valid in `imports`) so `pkgs` & `lib` come
+    # from the module arguments instead of having to be passed in.
     {
-      config,
       pkgs,
       lib,
       ...
@@ -317,18 +312,15 @@
         else
           throw "The argument `enableEncryption` must be of type `boolean`";
 
-      # The encryption key file is written in THREE places -- at pool
-      # creation (preCreateHook) and at boot by either initrd flavor. The
-      # writer itself, the junk-value validation, and the per-platform key
+      # The encryption key file is written in TWO places -- at pool
+      # creation (preCreateHook) and at boot by the initrd's key-file
+      # service. The writer itself, the junk-value validation, and the per-platform key
       # source dispatch are shared with declareZfsDataDisk (identical
       # scheme, deliberately unsalted -- see the THREAT MODEL section
       # above); see lib/disko/internal/hardware-key.nix.
       writeKeyFile = hardwareKey.writeKeyFile keyFilePath;
 
-      # The load-key loop, shared verbatim by BOTH initrd flavors, so they
-      # cannot handle a failure differently. POSIX sh only (busybox ash in
-      # the script initrd): `[ ]` instead of `[[ ]]`, and the literal tab
-      # for IFS built with printf instead of bash's $'\t'.
+      # The load-key loop run by the initrd's key-loading service.
       loadKeysScript = ''
         zfs list -rHo name,keylocation,keystatus -t volume,filesystem | \
         while IFS="$(printf '\t')" read -r dataset keylocation keystatus; do
@@ -362,15 +354,13 @@
       # platform, caller's own snippet, used verbatim); otherwise the
       # predefined per-platform source. `dmidecodeInvocation` -- the ONE
       # thing that still varies by SITE rather than by platform -- is
-      # threaded in by each of the three call sites below rather than
+      # threaded in by each of the two call sites below rather than
       # hardcoded in the shared helper: preCreateHook runs in an arbitrary
       # live-installer environment and needs a `which`-guarded fallback to
-      # `nix run`, systemd-initrd's service relies on `extraBin` staging
-      # `dmidecode` onto PATH, and script-initrd's postDeviceCommands
-      # references the absolute store path directly (no PATH, no `nix`, in
-      # that environment) -- collapsing these into one shared string would
-      # either lose preCreateHook's fallback or hand the other two
-      # contexts an invocation that cannot work in them.
+      # `nix run`, while the systemd initrd's service relies on `extraBin`
+      # staging `dmidecode` onto PATH -- collapsing these into one shared
+      # string would either lose preCreateHook's fallback or hand the initrd
+      # an invocation that cannot work there.
       keySourceFor =
         dmidecodeInvocation:
         hardwareKey.keySourceFor {
@@ -558,13 +548,6 @@
         };
       };
 
-      # "stage 1" is NixOS's name for the initrd's own boot phase (as
-      # opposed to "stage 2", the real system after switch-root). The
-      # systemd-initrd flavor of stage 1 does not support
-      # boot.initrd.postDeviceCommands or boot.initrd.postResumeCommands
-      # (both are script-initrd-only hook points).
-      useSystemdInitrd = config.boot.initrd.systemd.enable;
-
       tmpDataset = lib.optionalAttrs useZfsForTmp {
         "TMP" = {
           type = "zfs_fs";
@@ -615,10 +598,7 @@
         };
       };
 
-      # systemd initrd (boot.initrd.systemd.enable, the default since
-      # NixOS 26.05): encryption keys via initrd services. The whole block
-      # is inert on script-based initrd (boot.initrd.systemd options are
-      # ignored there), so it only gates on enableEncryption.
+      # encryption keys via initrd services
       boot.initrd.systemd = lib.mkIf enableEncryption {
         # Only staged when it will actually be used: unconditionally
         # bundling `dmidecode` would force building/embedding a binary
@@ -672,32 +652,6 @@
           script = loadKeysScript;
         };
       };
-
-      # script-based initrd (boot.initrd.systemd.enable = false):
-      # encryption keys via the legacy initrd hooks. The writer runs in a
-      # SUBSHELL: on junk dmidecode output it exits nonzero, and this code
-      # is part of the stage-1 init script -- a bare exit would kill PID 1.
-      # The failure stays loud (stderr) instead: nothing downstream prompts
-      # for a passphrase (requestEncryptionCredentials is [] -- see above),
-      # so this message is the ONLY signal a human gets before whatever
-      # dataset needed the key times out several screens later.
-      boot.initrd.postDeviceCommands = lib.mkIf (enableEncryption && !useSystemdInitrd) (
-        let
-          ks = keySourceFor ''
-            KEY="$(${pkgs.dmidecode}/bin/dmidecode --string system-uuid | tr -d '\n')"
-          '';
-        in
-        ''
-          (
-            ${ks.script}
-            ${writeKeyFile ks.junkPatterns}
-          ) || echo "declareZfsRootDisk: no usable ZFS key file was written; the affected dataset(s) will remain locked (see RECOVERY above)" >&2
-        ''
-      );
-
-      boot.initrd.postResumeCommands = lib.mkIf (enableEncryption && !useSystemdInitrd) (
-        lib.mkAfter loadKeysScript
-      );
 
       security.pam.zfs = lib.mkIf enableEncryption {
         enable = true;

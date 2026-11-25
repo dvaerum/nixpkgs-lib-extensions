@@ -11,8 +11,8 @@
 let
   lib = pkgs.lib;
 
-  buildWith =
-    systemdInitrd: args:
+  build =
+    args:
     (myLib.declareZfsRootDisk (
       {
         devicePath = "/dev/disk/by-id/test-disk";
@@ -29,9 +29,7 @@ let
     ))
       {
         inherit pkgs lib;
-        config.boot.initrd.systemd.enable = systemdInitrd;
       };
-  build = buildWith true;
 
   # `name`/`nameFn` variant, entirely independent of the deprecated
   # `hostname` argument (unlike `build` above, which still exercises
@@ -48,7 +46,6 @@ let
     ))
       {
         inherit pkgs lib;
-        config.boot.initrd.systemd.enable = true;
       };
 
   # legacyBoot's platform-specific behavior needs a SPECIFIC platform to
@@ -69,9 +66,48 @@ let
       {
         pkgs = nixpkgs.legacyPackages.${system};
         inherit lib;
-        config.boot.initrd.systemd.enable = true;
       };
 
+  evaluatesInNixos =
+    args:
+    let
+      sys = nixpkgs.lib.nixosSystem {
+        system = pkgs.stdenv.hostPlatform.system;
+        modules = [
+          # stand-in for disko's own module: only the option the lib writes to
+          (
+            { lib, ... }:
+            {
+              options.disko.devices = lib.mkOption {
+                type = lib.types.attrs;
+                default = { };
+              };
+            }
+          )
+          (myLib.declareZfsRootDisk (
+            {
+              devicePath = "/dev/disk/by-id/test-disk";
+              name = "testhost";
+              listOfUsernames = [ "alice" ];
+              usingDiskoZfs = false;
+            }
+            // args
+          ))
+          {
+            networking.hostName = "testhost";
+            networking.hostId = "8425e349";
+            system.stateVersion = nixpkgs.lib.trivial.release;
+            users.users.alice.isNormalUser = true;
+            fileSystems."/" = {
+              device = "zroot-testhost/root";
+              fsType = "zfs";
+            };
+            boot.loader.grub.enable = false;
+          }
+        ];
+      };
+    in
+    (builtins.tryEval (builtins.deepSeq sys.config.system.build.toplevel.drvPath true)).success;
   plain = build { enableEncryption = false; };
   plainDatasets = plain.disko.devices.zpool."zroot-testhost".datasets;
 
@@ -108,14 +144,13 @@ let
     system: args: select:
     !(builtins.tryEval (builtins.deepSeq (select (buildFor system args)) true)).success;
 
-  # The three places that write the encryption key file. Their BEHAVIOR is
+  # The two places that write the encryption key file. Their BEHAVIOR is
   # tested in checks/zfs-key-file.nix, whose header documents the historical
   # writer drift these eval-only assertions catch without building anything.
   encrypted = build { };
   keyWriters = [
     encrypted.disko.devices.zpool."zroot-testhost".preCreateHook
     encrypted.boot.initrd.systemd.content.services."zfs-key-file-setup-zroot-testhost".script
-    encrypted.boot.initrd.postDeviceCommands.content
   ];
   # Comment lines dropped first: the snippet's own comment NAMES the banned
   # forms ("printf, never `echo -n` ..."), so a substring search over the
@@ -154,7 +189,6 @@ let
             })
               {
                 inherit pkgs lib;
-                config.boot.initrd.systemd.enable = true;
               }
           ).disko.devices.zpool
           true
@@ -179,22 +213,15 @@ let
       in
       lib.hasPrefix "file://" keylocation
       && builtins.all (w: lib.hasInfix "KEY_FILE_PATH=\"${path}\"" w) keyWritersCode;
-    # stage-1 destined scripts must be POSIX (busybox ash): no bashisms in
-    # any writer or in either load-key loop
+    # the writers also run in preCreateHook's arbitrary installer shell: no
+    # bashisms in any writer or in the load-key loop
     key-code-is-posix =
       let
         loops = [
           encrypted.boot.initrd.systemd.content.services."zfs-load-encryption-keys-zroot-testhost".script
-          # through mkIf and mkAfter, hence .content.content
-          encrypted.boot.initrd.postResumeCommands.content.content
         ];
       in
       builtins.all (w: !(lib.hasInfix "[[" w) && !(lib.hasInfix "$'" w)) (keyWritersCode ++ loops);
-    # both initrd flavors' load-key loops come from ONE snippet -- see
-    # declare-zfs-root-disk.nix's loadKeysScript comment for why that matters
-    load-key-loops-identical =
-      encrypted.boot.initrd.systemd.content.services."zfs-load-encryption-keys-zroot-testhost".script
-      == encrypted.boot.initrd.postResumeCommands.content.content;
     # every key writer refuses empty/placeholder dmidecode output (behavior
     # covered in checks/zfs-key-file.nix; this pins that no writer loses
     # the guard)
@@ -206,30 +233,12 @@ let
     # a writer only exists when encryption is on
     no-key-writer-without-encryption = plain.disko.devices.zpool."zroot-testhost".preCreateHook == "";
 
-    # WHICH initrd flavour gets which writer. The assertions above read the
-    # `mkIf` structures through `.content`, which discards `.condition` --
-    # so swapping these two conditions (systemd-initrd systems getting
-    # postDeviceCommands and vice versa) would leave every one of them green
-    # while no machine unlocks its pool. Assert the conditions themselves,
-    # in BOTH flavours.
-    systemd-initrd-gets-the-service =
-      let
-        m = buildWith true { };
-      in
-      m.boot.initrd.systemd.condition && !m.boot.initrd.postDeviceCommands.condition;
-    script-initrd-gets-the-legacy-hooks =
-      let
-        m = buildWith false { };
-      in
-      m.boot.initrd.postDeviceCommands.condition && m.boot.initrd.postResumeCommands.condition;
-    # ... and neither flavour writes a key at all without encryption
+    # the systemd initrd gets the key service when encrypted, and nothing
+    # writes a key at all without encryption. Asserted on the `mkIf`
+    # conditions, which `.content` (used above) discards.
+    systemd-initrd-gets-the-service = (build { }).boot.initrd.systemd.condition;
     no-initrd-writer-without-encryption =
-      let
-        a = buildWith true { enableEncryption = false; };
-        b = buildWith false { enableEncryption = false; };
-      in
-      !a.boot.initrd.systemd.condition && !b.boot.initrd.postDeviceCommands.condition;
-
+      !(build { enableEncryption = false; }).boot.initrd.systemd.condition;
     # per-user HOME datasets, string and { username; mountpoint; } forms
     user-datasets-created = plainDatasets ? "HOME/alice" && plainDatasets ? "HOME/bob";
     user-mountpoint-honored = plainDatasets."HOME/bob".options.mountpoint == "/srv/bob";
@@ -369,7 +378,6 @@ let
             {
               pkgs = foreignPkgs;
               inherit lib;
-              config.boot.initrd.systemd.enable = true;
             };
       in
       !(builtins.tryEval (builtins.deepSeq m.disko.devices.disk.main.content.partitions true)).success;
@@ -497,6 +505,13 @@ let
     # footgun that ruled out mkDefault).
     request-encryption-credentials-defaults-to-empty-list =
       (build { }).boot.zfs.requestEncryptionCredentials == [ ];
+
+    # the module inside a REAL NixOS evaluation. Every test above applies it
+    # to a stub `config`, which cannot notice an option the module reads or
+    # sets that the nixpkgs in use no longer has (the scripted initrd's
+    # `boot.initrd.systemd.enable` / `postDeviceCommands`).
+    full-nixos-evaluation-encrypted = evaluatesInNixos { enableEncryption = true; };
+    full-nixos-evaluation-plain = evaluatesInNixos { enableEncryption = false; };
 
     # argument validation throws
     invalid-encryption-throws = buildThrows { enableEncryption = "yes"; } (
