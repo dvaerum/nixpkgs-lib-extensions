@@ -186,5 +186,18 @@ pkgs.testers.runNixOSTest {
 
     machine.succeed("grep -q 'home-manager was here' /home/alice/hm-activated")
     machine.succeed("test -f ~alice/.local/state/home-manager-bootstrap.stamp")
+
+    # ── a pre-existing file at a managed path is backed up, not fatal ──
+    # The first-login case that used to abort activation: without a backup
+    # extension the unit failed forever and never wrote the stamp.
+    machine.succeed("su -l alice -c 'rm ~/.local/state/home-manager-bootstrap.stamp'")
+    machine.succeed("su -l alice -c 'rm -f ~/hm-activated'")
+    machine.succeed("su -l alice -c 'printf local > ~/hm-activated'")
+    machine.succeed("systemctl restart user@$(id -u alice).service")
+    machine.wait_until_succeeds(
+        "test -f ~alice/.local/state/home-manager-bootstrap.stamp", timeout=120
+    )
+    machine.succeed("grep -q 'home-manager was here' /home/alice/hm-activated")
+    machine.succeed("grep -q local /home/alice/hm-activated.hm-backup-*")
   '';
 }

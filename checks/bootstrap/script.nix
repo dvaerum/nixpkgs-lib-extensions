@@ -57,9 +57,11 @@ pkgs.runCommand "home-manager-bootstrap-script-test" { } ''
   [ "$rc" -ne 0 ]
   [ ! -e "$HOME/.local/state/home-manager-bootstrap.stamp" ]
 
-  # listed user -> home-manager switch is called for <user>@<host>
+  # listed user -> home-manager switch is called for <user>@<host>, with a
+  # timestamped backup extension so a pre-existing file is moved aside
+  # instead of aborting activation on every retry
   "$bootstrap" --flake-ref /f --hostname h --user-attrs alice=alice@h bob=bob@h
-  grep -q "switch --flake /f#alice@h" "$RECORD"
+  grep -Eq "switch --flake /f#alice@h -b hm-backup-[0-9]{8}T[0-9]{6}$" "$RECORD"
   [ "$(wc -l < "$RECORD")" -eq 1 ]
   # ... and the stamp still records the activation PARAMETERS (useful for
   # --reactivate on-target-change below), even though the DEFAULT check

@@ -124,7 +124,12 @@ if [ -e "${stamp}" ]; then
   esac
 fi
 
-home-manager switch --flake "${flake_ref}#${attr}"
+# A fixed backup suffix can itself collide on a second backup and abort
+# activation, so give each run a unique one (date is on PATH via the
+# wrapper's coreutils runtimeInput).
+home-manager switch \
+  --flake "${flake_ref}#${attr}" \
+  -b "hm-backup-$(date +%Y%m%dT%H%M%S)"
 
 mkdir -p "$(dirname "${stamp}")"
 printf '%s' "${stamp_params}" > "${stamp}"

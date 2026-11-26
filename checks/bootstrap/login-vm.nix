@@ -74,7 +74,9 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     # the autologin session starts alice's user manager -> the service runs
     machine.wait_until_succeeds("test -f /tmp/hm-record")
-    machine.succeed("grep -q -- 'switch --flake /fake-flake#alice@vmhost' /tmp/hm-record")
+    machine.succeed(
+        "grep -Eq -- 'switch --flake /fake-flake#alice@vmhost -b hm-backup-[0-9]{8}T[0-9]{6}$' /tmp/hm-record"
+    )
     machine.wait_until_succeeds("test -f ~alice/.local/state/home-manager-bootstrap.stamp")
     machine.succeed('[ "$(wc -l < /tmp/hm-record)" -eq 1 ]')
 
