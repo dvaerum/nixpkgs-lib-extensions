@@ -161,6 +161,25 @@ in
                 flakeRef = args.homeAutoUpgradeFlakeRef or null;
                 homeManagerPackage = home-manager.packages.${system}.home-manager or null;
               })
+              # Roots the current AND every kept generation OUTSIDE the home. home-manager's
+              # own roots are indirect (/nix/var/nix/gcroots/auto -> a
+              # symlink in the home), so a GC that runs while the home is
+              # not mounted -- a persistent nix-gc catching up right after
+              # boot, with the home unlocked only at login -- drops them as
+              # "stale" for good and deletes the live generation. See
+              # checks/gc-unmounted-home-vm.nix. Best effort: a failure
+              # warns and never fails the activation.
+              (
+                { lib, config, ... }:
+                {
+                  _file = ../mk-home-configuration.nix;
+                  home.activation.systemGcRoot = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+                    ${(import ./home-gc-root-script.nix { inherit pkgs; })}/bin/hm-system-gc-root \
+                      "$USER" "$newGenPath" "${config.xdg.stateHome}/nix/profiles" \
+                      || warnEcho "could not root the home-manager generation under /nix/var/nix/gcroots/per-user/$USER"
+                  '';
+                }
+              )
               {
                 _file = ../mk-home-configuration.nix;
                 home.username = lib.mkDefault username;

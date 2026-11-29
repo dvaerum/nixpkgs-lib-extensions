@@ -62,7 +62,8 @@ lib/
       priorities.nix  the builder's own option-definition priority
       bootstrap-script.nix  wiring for scripts/ -- as are
       auto-upgrade-script.nix, system-auto-upgrade-script.nix and
-      garbage-collect-script.nix, each building the writeShellApplication
+      garbage-collect-script.nix and home-gc-root-script.nix (the
+      home-independent GC root a standalone home writes), each building the writeShellApplication
       wrappers its module and its check both use
 checks/             eval-time tests (builders/tests/*.nix), VM tests,
                     fixtures, and the example that doubles as the

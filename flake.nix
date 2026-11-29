@@ -245,6 +245,14 @@
             fmt = fmtFor system;
           };
         }
+        # a boot-time GC with the home unmounted must not delete the
+        # generation (the production hm-system-gc-root script)
+        // {
+          gc-unmounted-home-vm = import ./checks/gc-unmounted-home-vm.nix {
+            pkgs = nixpkgs.legacyPackages.${system};
+            inherit myLib;
+          };
+        }
         # bootstrap-script, bootstrap-login-vm, bootstrap-system-homes-vm,
         # bootstrap-switch-vm
         // import ./checks/bootstrap {
