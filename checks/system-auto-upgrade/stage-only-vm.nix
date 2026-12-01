@@ -170,6 +170,14 @@ pkgs.testers.runNixOSTest {
     for m in (stageonly, control):
         m.wait_for_unit("multi-user.target")
 
+    # systemd ignores RuntimeMaxSec= on the Type=oneshot engine (and says
+    # so on every load), so the runtime cap has to be TimeoutStartSec=.
+    for m in (stageonly, control):
+        unit = m.succeed("systemctl cat nixos-upgrade.service")
+        assert "TimeoutStartSec=" in unit, unit
+        assert "RuntimeMaxSec=" not in unit, unit
+        m.fail("journalctl -b --no-pager -o cat | grep -F 'RuntimeMaxSec= has no effect'")
+
     def run_update(m, label):
         before = m.succeed("readlink /run/current-system").strip()
         # blocks until the engine has finished; the policy unit follows it

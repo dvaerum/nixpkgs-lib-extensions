@@ -224,6 +224,22 @@ in
 
   system-auto-upgrade-desktop-notify-default = lib.hasInfix "--desktop-notify" (execOf withRef);
 
+  # ── the engine's runtime cap must be one systemd actually honours ──
+  # nixpkgs' nixos-upgrade is Type=oneshot, and systemd ignores
+  # RuntimeMaxSec= on a oneshot ("has no effect in combination with
+  # Type=oneshot. Ignoring.", logged on every reload), so the cap that
+  # stops a hung unattended build never applied. TimeoutStartSec= is the
+  # oneshot equivalent: it bounds the whole run.
+  system-auto-upgrade-engine-is-oneshot =
+    withRef.systemd.services.nixos-upgrade.serviceConfig.Type == "oneshot";
+
+  system-auto-upgrade-engine-runtime-cap-not-ignored =
+    !(withRef.systemd.services.nixos-upgrade.serviceConfig ? RuntimeMaxSec);
+
+  system-auto-upgrade-engine-runtime-cap-via-timeout-start =
+    toString (withRef.systemd.services.nixos-upgrade.serviceConfig.TimeoutStartSec or null)
+    == toString withRef.services.systemAutoUpgrade.runtimeMaxSec;
+
   # ── credentials reach the ENGINE unit as environment, not as files ──
   # the hand-rolled version wrote /root/.git-credentials and left a
   # global credential.helper behind that its own postStop never undid

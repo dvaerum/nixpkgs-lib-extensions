@@ -629,7 +629,9 @@
 
                 systemd.services.nixos-upgrade = {
                   environment = credentialEnv;
-                  serviceConfig.RuntimeMaxSec = mkBuilderDefault cfg.runtimeMaxSec;
+                  # nixpkgs' engine is Type=oneshot, where systemd ignores
+                  # RuntimeMaxSec=; TimeoutStartSec= is what bounds a oneshot.
+                  serviceConfig.TimeoutStartSec = mkBuilderDefault cfg.runtimeMaxSec;
                 };
 
                 systemd.services.nixos-upgrade-policy = {
