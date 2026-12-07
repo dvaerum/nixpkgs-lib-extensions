@@ -243,13 +243,9 @@ in
             };
           in
           lib.optionalAttrs (homeManagerPkg != null && effectiveFlakeRef != null && usersHome != [ ]) {
-            # The per-user directory for the home-independent GC root that
-            # the standalone home's activation writes
-            # (internal/home-gc-root-script.nix). Only root can create it,
-            # and it must exist from boot: the GC it protects against can
-            # run before the user's home is available.
-            systemd.tmpfiles.rules = map (u: "d /nix/var/nix/gcroots/per-user/${u} 0755 ${u} - -") usersHome;
-
+            # also declared by mkNixosSystem for every user with a home.nix;
+            # kept here for a direct caller of this module
+            systemd.tmpfiles.settings = import ./internal/home-gcroots-tmpfiles.nix usersHome;
             systemd.user.services.home-manager-bootstrap = {
               description = "Provision the user's home-manager profile on login";
               wantedBy = [ "default.target" ];

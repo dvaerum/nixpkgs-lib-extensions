@@ -418,6 +418,14 @@ in
           }
         );
       };
+      # Every user with a home.nix, not just loginHomes: a system-managed
+      # user can still have a standalone home switched on this host
+      # (hm-auto-upgrade, a manual `home-manager switch`), and that
+      # activation's GC root needs this directory.
+      homeGcRootsDirModule = {
+        _file = ../mk-nixos-system.nix;
+        systemd.tmpfiles.settings = import ./home-gcroots-tmpfiles.nix (usersWithHome userTree hostname);
+      };
     in
     # What BOTH evaluation routes below receive. `system` is deliberately
     # not among the eval-config arguments anymore: that set the legacy
@@ -494,6 +502,7 @@ in
           garbageCollectModule
           systemHomesModule
           homeManagerSwitchWrapperModule
+          homeGcRootsDirModule
         ]
         ++ autoNixosModules
         ++ autoHostModules

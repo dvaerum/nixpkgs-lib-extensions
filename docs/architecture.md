@@ -60,6 +60,9 @@ lib/
       ext-options.nix the nixpkgsLibExtensions.* options module
       module-level.nix  the module-level/flake-level lib split
       priorities.nix  the builder's own option-definition priority
+      home-gcroots-tmpfiles.nix  the per-user gcroots directory
+                      (systemd.tmpfiles.settings) shared by mk-system.nix
+                      and the bootstrap module
       bootstrap-script.nix  wiring for scripts/ -- as are
       auto-upgrade-script.nix, system-auto-upgrade-script.nix and
       garbage-collect-script.nix and home-gc-root-script.nix (the
