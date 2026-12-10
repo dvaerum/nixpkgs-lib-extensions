@@ -147,6 +147,15 @@
       with a warning rather than failing the rebuild; any other failure
       still fails it.
 
+    GRUB's installer does not check that a mirror is mounted, and nothing
+    here can make it: rebuilding while a disk is missing writes that
+    disk's boot files into the empty directory on the root filesystem,
+    which the real partition then shadows once the disk is back. After
+    re-attaching or replacing a disk, rebuild with all disks present so
+    every ESP is current. (systemd-boot is not affected: it refuses to
+    install when `/boot` is not mounted, and the sync skips a missing
+    mirror.)
+
     Either way, booting from the survivor needs the firmware to fall back
     to the removable-media path (`EFI/BOOT/BOOTX64.EFI`, which both
     bootloaders write) once the boot entry for the dead disk is gone. A
