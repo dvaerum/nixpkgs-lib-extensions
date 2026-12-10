@@ -361,6 +361,33 @@ firmwares, chosen by platform:
   this never touches the MBR partition table at all; GRUB reads GPT
   normally once its embedded code has run.
 
+MIRRORS AND OTHER MULTI-DISK POOLS: pass `vdevs` instead of
+`devicePath` (exactly one of the two) for a pool of several disks --
+the same `{ mode ? null; devicePaths; }` list, with the same checks,
+as `declareZfsDataDisk`: mirrors, `raidz`/`raidz1`/`raidz2`/`raidz3`,
+and several vdevs (e.g. two mirrors) in one pool. Everything that is
+not disk layout -- datasets, encryption, key file, initrd units -- is
+identical to the one-disk form, and `devicePath` itself behaves
+exactly as before. Every disk gets the same layout (boot partition,
+ZFS partition, swap), so mirror and raidz members are the same size;
+that means `swapSize` is PER DISK. The first disk is named `main`, as
+in the one-disk form (so a host can move from `devicePath` to a
+mirror without its partition labels changing); the others are
+`vdev<i>-disk<j>`.
+
+What a mirrored ROOT needs that a data pool does not is a boot
+partition per disk, so the machine still boots when either disk dies.
+The predefined layout therefore gives disk 1 `/boot` as always, and
+disk N its own ESP, labelled `ESP-N` and mounted at `/boot-N` with
+`nofail` -- a dead second disk must not drop boot to the emergency
+shell. This function only creates and mounts those partitions: it does
+NOT install a bootloader on them. With GRUB, list each in
+`boot.loader.grub.mirroredBoots`; systemd-boot installs to `/boot`
+only, so copy `/boot` to the other ESPs yourself (e.g. from
+`boot.loader.systemd-boot.extraInstallCommands`). `defineBootPartitions`
+cannot be combined with more than one disk -- one definition has one
+set of mountpoints -- and throws.
+
 Operational notes live next to the implementation in
 `lib/disko/README.md` -- including the manual `gdisk` sequence for
 rebuilding the aarch64 hybrid MBR by hand when a disk is replaced,
@@ -386,6 +413,27 @@ imports = [
 ];
 ```
 
+A mirrored root pool (see MIRRORS AND OTHER MULTI-DISK POOLS above):
+
+```nix
+imports = [
+  (extLib.declareZfsRootDisk {
+    vdevs = [
+      {
+        mode = "mirror";
+        devicePaths = [
+          "/dev/disk/by-id/nvme-disk-a"
+          "/dev/disk/by-id/nvme-disk-b"
+        ];
+      }
+    ];
+    listOfUsernames = [ "foo" ];
+    name = "myhost";
+    usingDiskoZfs = false;
+  })
+];
+```
+
 ### Type
 
 ```
@@ -395,7 +443,15 @@ declareZfsRootDisk :: Attribute -> Module
 ### Arguments
 
 - **devicePath**
-  The absolute path to the device
+  The absolute path to the device. The single-disk form; give either
+  this or `vdevs`, not both.
+
+- **vdevs**
+  A list of `{ mode ? null; devicePaths; }` vdev groups, for a pool of
+  several disks. Identical to `declareZfsDataDisk`'s `vdevs` -- see its
+  Arguments entry for the modes and the minimum number of devices each
+  needs -- and checked by the same code. See MIRRORS AND OTHER
+  MULTI-DISK POOLS above for the boot partitions this adds.
 
 - **name**
   Names the pool: `nameFn name` (default `zroot-<name>`). Typically
@@ -425,7 +481,8 @@ declareZfsRootDisk :: Attribute -> Module
 - **swapSize**
   Set the size (in GiB, gibibytes -- 1024^3 bytes) of the SWAP
   partition. Default is `32`.
-  Set it to `0` to disable having a SWAP partition.
+  Set it to `0` to disable having a SWAP partition. With `vdevs` this is
+  per disk.
 
 - **useZfsForTmp**
   Select if `/tmp` should be a zfs dataset with
@@ -448,7 +505,8 @@ declareZfsRootDisk :: Attribute -> Module
 - **defineBootPartitions**
   Defines boot partitions for systems that are not `x86_64-linux` or `aarch64-linux`,
   or when boot partitions must be overwritten. Default `null` (use the
-  predefined layout for the two supported platforms).
+  predefined layout for the two supported platforms). Throws with more
+  than one disk.
 
 - **legacyBoot**
   One argument, valid on both `aarch64-linux` and `x86_64-linux`, but

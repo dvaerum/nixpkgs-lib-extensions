@@ -112,6 +112,33 @@
       this never touches the MBR partition table at all; GRUB reads GPT
       normally once its embedded code has run.
 
+    MIRRORS AND OTHER MULTI-DISK POOLS: pass `vdevs` instead of
+    `devicePath` (exactly one of the two) for a pool of several disks --
+    the same `{ mode ? null; devicePaths; }` list, with the same checks,
+    as `declareZfsDataDisk`: mirrors, `raidz`/`raidz1`/`raidz2`/`raidz3`,
+    and several vdevs (e.g. two mirrors) in one pool. Everything that is
+    not disk layout -- datasets, encryption, key file, initrd units -- is
+    identical to the one-disk form, and `devicePath` itself behaves
+    exactly as before. Every disk gets the same layout (boot partition,
+    ZFS partition, swap), so mirror and raidz members are the same size;
+    that means `swapSize` is PER DISK. The first disk is named `main`, as
+    in the one-disk form (so a host can move from `devicePath` to a
+    mirror without its partition labels changing); the others are
+    `vdev<i>-disk<j>`.
+
+    What a mirrored ROOT needs that a data pool does not is a boot
+    partition per disk, so the machine still boots when either disk dies.
+    The predefined layout therefore gives disk 1 `/boot` as always, and
+    disk N its own ESP, labelled `ESP-N` and mounted at `/boot-N` with
+    `nofail` -- a dead second disk must not drop boot to the emergency
+    shell. This function only creates and mounts those partitions: it does
+    NOT install a bootloader on them. With GRUB, list each in
+    `boot.loader.grub.mirroredBoots`; systemd-boot installs to `/boot`
+    only, so copy `/boot` to the other ESPs yourself (e.g. from
+    `boot.loader.systemd-boot.extraInstallCommands`). `defineBootPartitions`
+    cannot be combined with more than one disk -- one definition has one
+    set of mountpoints -- and throws.
+
     Operational notes live next to the implementation in
     `lib/disko/README.md` -- including the manual `gdisk` sequence for
     rebuilding the aarch64 hybrid MBR by hand when a disk is replaced,
@@ -137,6 +164,27 @@
     ];
     ```
 
+    A mirrored root pool (see MIRRORS AND OTHER MULTI-DISK POOLS above):
+
+    ```nix
+    imports = [
+      (extLib.declareZfsRootDisk {
+        vdevs = [
+          {
+            mode = "mirror";
+            devicePaths = [
+              "/dev/disk/by-id/nvme-disk-a"
+              "/dev/disk/by-id/nvme-disk-b"
+            ];
+          }
+        ];
+        listOfUsernames = [ "foo" ];
+        name = "myhost";
+        usingDiskoZfs = false;
+      })
+    ];
+    ```
+
     # Type
 
     ```
@@ -146,7 +194,15 @@
     # Arguments
 
     devicePath
-    : The absolute path to the device
+    : The absolute path to the device. The single-disk form; give either
+    : this or `vdevs`, not both.
+
+    vdevs
+    : A list of `{ mode ? null; devicePaths; }` vdev groups, for a pool of
+    : several disks. Identical to `declareZfsDataDisk`'s `vdevs` -- see its
+    : Arguments entry for the modes and the minimum number of devices each
+    : needs -- and checked by the same code. See MIRRORS AND OTHER
+    : MULTI-DISK POOLS above for the boot partitions this adds.
 
     name
     : Names the pool: `nameFn name` (default `zroot-<name>`). Typically
@@ -176,7 +232,8 @@
     swapSize
     : Set the size (in GiB, gibibytes -- 1024^3 bytes) of the SWAP
     : partition. Default is `32`.
-    : Set it to `0` to disable having a SWAP partition.
+    : Set it to `0` to disable having a SWAP partition. With `vdevs` this is
+    : per disk.
 
     useZfsForTmp
     : Select if `/tmp` should be a zfs dataset with
@@ -199,7 +256,8 @@
     defineBootPartitions
     : Defines boot partitions for systems that are not `x86_64-linux` or `aarch64-linux`,
     : or when boot partitions must be overwritten. Default `null` (use the
-    : predefined layout for the two supported platforms).
+    : predefined layout for the two supported platforms). Throws with more
+    : than one disk.
 
     legacyBoot
     : One argument, valid on both `aarch64-linux` and `x86_64-linux`, but
@@ -244,7 +302,8 @@
   */
   declareZfsRootDisk =
     {
-      devicePath,
+      devicePath ? null,
+      vdevs ? null,
       name ? null,
       hostname ? null,
       nameFn ? (n: "zroot-${n}"),
@@ -267,6 +326,7 @@
     }:
     let
       hardwareKey = import ./internal/hardware-key.nix { inherit lib pkgs; };
+      vdevsLib = import ./internal/vdevs.nix { inherit lib; };
 
       # No safe way to auto-detect whether the consumer's flake also
       # imports numtide/disko-zfs's NixOS module -- confirmed by direct
@@ -561,6 +621,277 @@
         };
       };
 
+      # The disks of the pool, in order. `devicePath` is the single-disk form
+      # and keeps producing exactly what it always did: one disk named
+      # `main` and a pool with no `mode`. `vdevs` is the multi-disk form
+      # (same shape as declareZfsDataDisk's). The very first disk is ALSO
+      # called `main` there, so its partition labels (`disk-main-ESP`, ...)
+      # -- which fstab and the bootloader refer to -- do not change when a
+      # one-disk host is later converted to a mirror; every other disk is
+      # `vdev<i>-disk<j>`.
+      vdevsWithDiskNames = lib.imap0 (
+        i: v:
+        v
+        // {
+          diskNames = lib.imap0 (
+            j: _: if i == 0 && j == 0 then "main" else "vdev${toString i}-disk${toString j}"
+          ) v.devicePaths;
+        }
+      ) (vdevsLib.checkVdevs "declareZfsRootDisk" vdevs);
+
+      # `number` is 1-based and picks the disk's boot mountpoints (see
+      # `bootMountpoint`).
+      checkedDisks =
+        let
+          disks =
+            if devicePath != null && vdevs != null then
+              throw "declareZfsRootDisk: both `devicePath` and `vdevs` were given -- pass only one (`devicePath` for a single disk, `vdevs` for a mirror, raidz or several disks)."
+            else if devicePath != null then
+              [
+                {
+                  diskName = "main";
+                  inherit devicePath;
+                }
+              ]
+            else if vdevs != null then
+              lib.concatMap (
+                v:
+                lib.zipListsWith (diskName: path: {
+                  inherit diskName;
+                  devicePath = path;
+                }) v.diskNames v.devicePaths
+              ) vdevsWithDiskNames
+            else
+              throw "declareZfsRootDisk: either `devicePath` (one disk) or `vdevs` (a mirror, raidz or several disks) must be given.";
+        in
+        # One definition cannot name the right mountpoint for each disk: its
+        # `/boot` would be claimed once per disk.
+        if lib.length disks > 1 && defineBootPartitions != null then
+          throw "declareZfsRootDisk: `defineBootPartitions` cannot be combined with more than one disk -- it is a single set of partitions with fixed mountpoints, which every disk would repeat. Use the predefined boot layout (it gives each extra disk its own `/boot-<n>`), or declare one disk."
+        else
+          lib.imap1 (number: d: d // { inherit number; }) disks;
+
+      # One disk's definition. Every disk gets the same layout, so the ZFS
+      # partitions of a mirror or raidz are the same size.
+      diskDefinitionFor =
+        { devicePath, number, ... }:
+        {
+          device = devicePath;
+          type = "disk";
+
+          # Force-evaluates here, UNCONDITIONALLY of platform: the
+          # `defineBootPartitions` branch below never itself references
+          # `checkedLegacyBoot` (it replaces the layout wholesale,
+          # ignoring the platform dispatch entirely), so
+          # `legacyBoot = true` combined with `defineBootPartitions`
+          # would otherwise never reach its own validation at all --
+          # silently producing a config that looks fine but never had
+          # the argument checked.
+          content =
+            builtins.seq checkedLegacyBoot {
+              type = "gpt";
+
+              partitions = {
+                zfs = {
+                  priority = 10;
+                  content = {
+                    type = "zfs";
+                    pool = "${zrootName}";
+                  };
+                }
+                // (
+                  if checkedSwapSize == 0 then { size = "100%"; } else { end = "-${toString checkedSwapSize}G"; }
+                );
+              }
+              // (lib.optionalAttrs (checkedSwapSize > 0) {
+                SWAP = {
+                  label = labelFor number "SWAP";
+                  priority = 100;
+                  size = "${toString checkedSwapSize}G";
+                  content = {
+                    type = "swap";
+                    randomEncryption = true;
+                  };
+                };
+              })
+              // (
+                # null -> platform dispatch below; attrset -> used as-is;
+                # anything else used to be SILENTLY ignored (the platform
+                # layout ran as if nothing had been passed)
+                if defineBootPartitions != null && !(lib.isAttrs defineBootPartitions) then
+                  throw "The argument `defineBootPartitions` must be `null` (use the predefined layout) or an attrset of partition definitions, but is a value of type `${builtins.typeOf defineBootPartitions}`"
+                else if defineBootPartitions == { } then
+                  throw "The argument `defineBootPartitions` is an empty attrset, which would replace the platform layout with NO boot partition. Pass `null` for the predefined platform layout, or a non-empty set of partition definitions."
+                else if (lib.isAttrs defineBootPartitions) then
+                  defineBootPartitions
+                else if (pkgs.stdenv.hostPlatform.system == "x86_64-linux") then
+                  {
+                    # priority 2 unconditionally, whether or not EF02 below
+                    # exists: a gap in the priority SEQUENCE (nothing at 1)
+                    # is harmless -- disko only reads it as a sort key -- and
+                    # this way ESP's own definition never has to change
+                    # depending on `legacyBoot`. Verified this is
+                    # not just inert in theory: the generated `_create`
+                    # script (the actual sgdisk commands disko runs) is
+                    # byte-for-byte identical whether ESP is priority 1 or 2,
+                    # since its `start = "2MiB"` already pins its real
+                    # position regardless of the priority number.
+                    ESP = {
+                      label = labelFor number "ESP";
+                      priority = 2;
+                      type = "EF00"; # GPT partition-type code for an EFI System Partition
+                      start = "2MiB";
+                      size = "2G";
+                      content = {
+                        type = "filesystem";
+                        format = "vfat";
+                        mountpoint = bootMountpoint number "";
+                        mountOptions = [ "umask=0077" ] ++ extraBootMountOptions number;
+                      };
+                    };
+                  }
+                  # A raw, unformatted `EF02` partition for GRUB's own
+                  # BIOS+GPT boot mechanism: `grub-install` finds it by type
+                  # code and embeds its `core.img` directly into it (no
+                  # filesystem, never mounted) -- distinct from, and
+                  # unrelated to, the `hybrid`/`efiGptPartitionFirst`
+                  # mechanism below. 1M matches disko's own
+                  # `example/hybrid.nix`. Lands in the gap ESP's
+                  # `start = "2MiB"` already leaves before it -- verified via
+                  # disko's actual generated sgdisk commands, not just size
+                  # arithmetic.
+                  // (lib.optionalAttrs checkedLegacyBoot {
+                    EF02 = {
+                      label = labelFor number "EF02";
+                      priority = 1;
+                      type = "EF02";
+                      size = "1M";
+                    };
+                  })
+                else if (pkgs.stdenv.hostPlatform.system == "aarch64-linux") then
+                  {
+                    FIRMWARE = {
+                      priority = 1;
+                      label = labelFor number "FIRMWARE";
+
+                      type = "0700"; # Microsoft basic data
+                      # attributes = [
+                      #   0 # Required Partition
+                      # ];
+
+                      start = "2MiB";
+                      size = "2G";
+                      content = {
+                        type = "filesystem";
+                        format = "vfat";
+                        mountpoint = bootMountpoint number "/firmware";
+                        mountOptions = [
+                          "noatime"
+                          "noauto"
+                          "x-systemd.automount"
+                          "x-systemd.idle-timeout=1min"
+                        ];
+                      };
+                    }
+                    # disko's own native hybrid-MBR mechanism (sgdisk's `-h`
+                    # flag under the hood): registers this GPT partition as
+                    # ALSO an MBR table entry, type `0x0c` (FAT32 LBA) with
+                    # the bootable/active flag set -- a Raspberry-Pi-style
+                    # bootrom cannot read GPT at all and needs exactly this
+                    # to find `config.txt`/`kernel.img`. `mbrBootableFlag =
+                    # true` is deliberately hard-coded, NOT disko's own
+                    # `example/hybrid-mbr.nix` (which uses `false`, for a
+                    # Tow-Boot/UEFI chainloading setup, a different boot
+                    # path): verified on real Raspberry Pi 3 hardware with
+                    # the RPi's own plain firmware boot (no UEFI layer) that
+                    # the flag must be SET for this exact scenario.
+                    // (lib.optionalAttrs checkedLegacyBoot {
+                      hybrid = {
+                        mbrPartitionType = "0x0c";
+                        mbrBootableFlag = true;
+                      };
+                    });
+
+                    ESP = {
+                      label = labelFor number "ESP";
+                      priority = 2;
+                      type = "EF00"; # GPT partition-type code for an EFI System Partition
+                      # attributes = [
+                      #   2 # Legacy BIOS Bootable, for U-Boot to find extlinux config
+                      # ];
+                      size = "2G";
+                      content = {
+                        type = "filesystem";
+                        format = "vfat";
+                        mountpoint = bootMountpoint number "";
+                        mountOptions = [
+                          "noatime"
+                          "noauto"
+                          "x-systemd.automount"
+                          "x-systemd.idle-timeout=1min"
+                          "umask=0077"
+                        ];
+                      };
+                    };
+                  }
+                else
+                  throw ''
+                    Boot partitions are not defined.
+                    Boot partitions are only pre-defined for `x86_64-linux` and `aarch64-linux`
+                    systems, not for `${pkgs.stdenv.hostPlatform.system}`.
+                    Use the argument `defineBootPartitions` to define boot partitions.
+                  ''
+              );
+            }
+            # `efiGptPartitionFirst = false` puts the 0xEE protective entry
+            # AFTER the hybridized partition(s) in the MBR table instead of
+            # disko's own default (before them) -- required for a
+            # Raspberry-Pi-style bootrom, which only finds its boot
+            # partition if it is the FIRST MBR entry. See the `hybrid`
+            # block on FIRMWARE above for the rest of this mechanism. Only
+            # meaningful on aarch64-linux: `legacyBoot` on x86_64-linux
+            # never sets any partition's `.hybrid`, so this would be inert
+            # there anyway, but gating on the platform too keeps this
+            # option scoped to the mechanism it actually belongs to.
+            // (lib.optionalAttrs (checkedLegacyBoot && pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
+              efiGptPartitionFirst = false;
+            });
+        };
+
+      # Only the multi-disk form names a topology; the single-disk form
+      # leaves `mode` unset exactly as it always did. `type = "topology"` is
+      # required, see declareZfsDataDisk.
+      poolTopology = lib.optionalAttrs (vdevs != null) {
+        mode.topology = {
+          type = "topology";
+          vdev = map (v: {
+            mode = vdevsLib.diskoModeFor v.mode;
+            members = v.diskNames;
+          }) vdevsWithDiskNames;
+        };
+      };
+
+      # A GPT partition label is how fstab and swap find a partition
+      # (/dev/disk/by-partlabel/<label>), so it must be unique across disks:
+      # with two `ESP`s, /boot and /boot-2 resolve to whichever udev saw
+      # last. Disk 1 keeps the bare label it always had.
+      labelFor = number: base: if number == 1 then base else "${base}-${toString number}";
+
+      # Disk 1 keeps `/boot`; disk N gets `/boot-N`, so every disk carries
+      # its own bootable copy the bootloader can be installed on.
+      bootMountpoint =
+        number: sub: if number == 1 then "/boot${sub}" else "/boot-${toString number}${sub}";
+      # A secondary ESP must never stop the machine booting when that disk is
+      # the one that died -- without `nofail` the missing /boot-N mount
+      # drops systemd to the emergency shell, which is exactly the failure
+      # a mirror is there to survive.
+      extraBootMountOptions =
+        number:
+        lib.optionals (number != 1) [
+          "nofail"
+          "x-systemd.device-timeout=10s"
+        ];
+
     in
     {
       # Attributes this file in error messages, instead of whichever
@@ -667,193 +998,15 @@
       ];
 
       disko.devices = {
-        disk = {
-          main = {
-            device = devicePath;
-            type = "disk";
-
-            # Force-evaluates here, UNCONDITIONALLY of platform: the
-            # `defineBootPartitions` branch below never itself references
-            # `checkedLegacyBoot` (it replaces the layout wholesale,
-            # ignoring the platform dispatch entirely), so
-            # `legacyBoot = true` combined with `defineBootPartitions`
-            # would otherwise never reach its own validation at all --
-            # silently producing a config that looks fine but never had
-            # the argument checked.
-            content =
-              builtins.seq checkedLegacyBoot {
-                type = "gpt";
-
-                partitions = {
-                  zfs = {
-                    priority = 10;
-                    content = {
-                      type = "zfs";
-                      pool = "${zrootName}";
-                    };
-                  }
-                  // (
-                    if checkedSwapSize == 0 then { size = "100%"; } else { end = "-${toString checkedSwapSize}G"; }
-                  );
-                }
-                // (lib.optionalAttrs (checkedSwapSize > 0) {
-                  SWAP = {
-                    label = "SWAP";
-                    priority = 100;
-                    size = "${toString checkedSwapSize}G";
-                    content = {
-                      type = "swap";
-                      randomEncryption = true;
-                    };
-                  };
-                })
-                // (
-                  # null -> platform dispatch below; attrset -> used as-is;
-                  # anything else used to be SILENTLY ignored (the platform
-                  # layout ran as if nothing had been passed)
-                  if defineBootPartitions != null && !(lib.isAttrs defineBootPartitions) then
-                    throw "The argument `defineBootPartitions` must be `null` (use the predefined layout) or an attrset of partition definitions, but is a value of type `${builtins.typeOf defineBootPartitions}`"
-                  else if defineBootPartitions == { } then
-                    throw "The argument `defineBootPartitions` is an empty attrset, which would replace the platform layout with NO boot partition. Pass `null` for the predefined platform layout, or a non-empty set of partition definitions."
-                  else if (lib.isAttrs defineBootPartitions) then
-                    defineBootPartitions
-                  else if (pkgs.stdenv.hostPlatform.system == "x86_64-linux") then
-                    {
-                      # priority 2 unconditionally, whether or not EF02 below
-                      # exists: a gap in the priority SEQUENCE (nothing at 1)
-                      # is harmless -- disko only reads it as a sort key -- and
-                      # this way ESP's own definition never has to change
-                      # depending on `legacyBoot`. Verified this is
-                      # not just inert in theory: the generated `_create`
-                      # script (the actual sgdisk commands disko runs) is
-                      # byte-for-byte identical whether ESP is priority 1 or 2,
-                      # since its `start = "2MiB"` already pins its real
-                      # position regardless of the priority number.
-                      ESP = {
-                        label = "ESP";
-                        priority = 2;
-                        type = "EF00"; # GPT partition-type code for an EFI System Partition
-                        start = "2MiB";
-                        size = "2G";
-                        content = {
-                          type = "filesystem";
-                          format = "vfat";
-                          mountpoint = "/boot";
-                          mountOptions = [ "umask=0077" ];
-                        };
-                      };
-                    }
-                    # A raw, unformatted `EF02` partition for GRUB's own
-                    # BIOS+GPT boot mechanism: `grub-install` finds it by type
-                    # code and embeds its `core.img` directly into it (no
-                    # filesystem, never mounted) -- distinct from, and
-                    # unrelated to, the `hybrid`/`efiGptPartitionFirst`
-                    # mechanism below. 1M matches disko's own
-                    # `example/hybrid.nix`. Lands in the gap ESP's
-                    # `start = "2MiB"` already leaves before it -- verified via
-                    # disko's actual generated sgdisk commands, not just size
-                    # arithmetic.
-                    // (lib.optionalAttrs checkedLegacyBoot {
-                      EF02 = {
-                        label = "EF02";
-                        priority = 1;
-                        type = "EF02";
-                        size = "1M";
-                      };
-                    })
-                  else if (pkgs.stdenv.hostPlatform.system == "aarch64-linux") then
-                    {
-                      FIRMWARE = {
-                        priority = 1;
-                        label = "FIRMWARE";
-
-                        type = "0700"; # Microsoft basic data
-                        # attributes = [
-                        #   0 # Required Partition
-                        # ];
-
-                        start = "2MiB";
-                        size = "2G";
-                        content = {
-                          type = "filesystem";
-                          format = "vfat";
-                          mountpoint = "/boot/firmware";
-                          mountOptions = [
-                            "noatime"
-                            "noauto"
-                            "x-systemd.automount"
-                            "x-systemd.idle-timeout=1min"
-                          ];
-                        };
-                      }
-                      # disko's own native hybrid-MBR mechanism (sgdisk's `-h`
-                      # flag under the hood): registers this GPT partition as
-                      # ALSO an MBR table entry, type `0x0c` (FAT32 LBA) with
-                      # the bootable/active flag set -- a Raspberry-Pi-style
-                      # bootrom cannot read GPT at all and needs exactly this
-                      # to find `config.txt`/`kernel.img`. `mbrBootableFlag =
-                      # true` is deliberately hard-coded, NOT disko's own
-                      # `example/hybrid-mbr.nix` (which uses `false`, for a
-                      # Tow-Boot/UEFI chainloading setup, a different boot
-                      # path): verified on real Raspberry Pi 3 hardware with
-                      # the RPi's own plain firmware boot (no UEFI layer) that
-                      # the flag must be SET for this exact scenario.
-                      // (lib.optionalAttrs checkedLegacyBoot {
-                        hybrid = {
-                          mbrPartitionType = "0x0c";
-                          mbrBootableFlag = true;
-                        };
-                      });
-
-                      ESP = {
-                        label = "ESP";
-                        priority = 2;
-                        type = "EF00"; # GPT partition-type code for an EFI System Partition
-                        # attributes = [
-                        #   2 # Legacy BIOS Bootable, for U-Boot to find extlinux config
-                        # ];
-                        size = "2G";
-                        content = {
-                          type = "filesystem";
-                          format = "vfat";
-                          mountpoint = "/boot";
-                          mountOptions = [
-                            "noatime"
-                            "noauto"
-                            "x-systemd.automount"
-                            "x-systemd.idle-timeout=1min"
-                            "umask=0077"
-                          ];
-                        };
-                      };
-                    }
-                  else
-                    throw ''
-                      Boot partitions are not defined.
-                      Boot partitions are only pre-defined for `x86_64-linux` and `aarch64-linux`
-                      systems, not for `${pkgs.stdenv.hostPlatform.system}`.
-                      Use the argument `defineBootPartitions` to define boot partitions.
-                    ''
-                );
-              }
-              # `efiGptPartitionFirst = false` puts the 0xEE protective entry
-              # AFTER the hybridized partition(s) in the MBR table instead of
-              # disko's own default (before them) -- required for a
-              # Raspberry-Pi-style bootrom, which only finds its boot
-              # partition if it is the FIRST MBR entry. See the `hybrid`
-              # block on FIRMWARE above for the rest of this mechanism. Only
-              # meaningful on aarch64-linux: `legacyBoot` on x86_64-linux
-              # never sets any partition's `.hybrid`, so this would be inert
-              # there anyway, but gating on the platform too keeps this
-              # option scoped to the mechanism it actually belongs to.
-              // (lib.optionalAttrs (checkedLegacyBoot && pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
-                efiGptPartitionFirst = false;
-              });
-          };
-        };
+        disk = lib.listToAttrs (
+          map (d: {
+            name = d.diskName;
+            value = diskDefinitionFor d;
+          }) checkedDisks
+        );
 
         zpool = {
-          "${zrootName}" = {
+          "${zrootName}" = poolTopology // {
             type = "zpool";
 
             # Workaround: cannot import 'zroot': I/O error in disko tests

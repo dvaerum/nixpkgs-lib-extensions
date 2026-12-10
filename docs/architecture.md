@@ -26,7 +26,8 @@ lib/
   systemd/          detachedRun, interceptingWrapper
   disko/            declareZfsRootDisk, declareZfsDataDisk (+ operational
                     README.md); internal/hardware-key.nix is the
-                    hardware-identity key scheme shared by both
+                    hardware-identity key scheme and internal/vdevs.nix
+                    the `vdevs` validation, each shared by both
   nixos/            the builders -- what this repo is about
     build-configurations.nix        buildConfigurations
     build-nixos-configurations.nix  buildNixosConfigurations

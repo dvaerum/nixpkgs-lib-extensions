@@ -175,6 +175,7 @@
     }:
     let
       hardwareKey = import ./internal/hardware-key.nix { inherit lib pkgs; };
+      vdevsLib = import ./internal/vdevs.nix { inherit lib; };
 
       # See declareZfsRootDisk's identical check for why this can't be
       # auto-detected.
@@ -227,75 +228,9 @@
         else
           throw "The argument `poolMountpoint` must be `null` or a string (an absolute path), but is a value of type `${builtins.typeOf poolMountpoint}`";
 
-      # A vdev group's `mode` dictates the MINIMUM number of devicePaths
-      # it can possibly mean something with -- disko itself does not
-      # enforce this (its `mode` type is just a string enum, with no tie
-      # to a vdev's member count), so an under-sized raidz would
-      # otherwise surface only as an opaque `zpool create` failure at
-      # install time instead of an eval-time throw naming the offending
-      # entry.
-      modeMinDevices =
-        index: mode:
-        if mode == null then
-          1
-        else if
-          lib.elem mode [
-            "mirror"
-            "raidz"
-            "raidz1"
-          ]
-        then
-          2
-        else if mode == "raidz2" then
-          3
-        else if mode == "raidz3" then
-          4
-        else
-          throw "declareZfsDataDisk: `vdevs.[${toString index}].mode` must be `null`, `\"mirror\"`, `\"raidz\"`, `\"raidz1\"`, `\"raidz2\"`, or `\"raidz3\"`, but is `${builtins.toJSON mode}`.";
-
-      checkedVdev =
-        index: vdev:
-        if !(lib.isAttrs vdev) then
-          throw "declareZfsDataDisk: `vdevs.[${toString index}]` must be an attrset (`{ mode ? null; devicePaths; }`), but is a value of type `${builtins.typeOf vdev}`"
-        else
-          let
-            mode = vdev.mode or null;
-            devicePaths =
-              if !(vdev ? devicePaths) then
-                throw "declareZfsDataDisk: `vdevs.[${toString index}]` is missing `devicePaths`"
-              else if !(lib.isList vdev.devicePaths) then
-                throw "declareZfsDataDisk: `vdevs.[${toString index}].devicePaths` must be a list, but is a value of type `${builtins.typeOf vdev.devicePaths}`"
-              else
-                vdev.devicePaths;
-            count = lib.length devicePaths;
-            minDevices = modeMinDevices index mode;
-          in
-          if mode == null && count != 1 then
-            throw "declareZfsDataDisk: `vdevs.[${toString index}]` has `mode = null` (an independent, unmirrored disk) but ${toString count} `devicePaths` -- `null` only ever means exactly ONE disk; list each additional disk as its own `vdevs` entry instead."
-          else if count < minDevices then
-            throw "declareZfsDataDisk: `vdevs.[${toString index}]` has `mode = ${builtins.toJSON mode}`, which needs at least ${toString minDevices} `devicePaths`, but only ${toString count} were given."
-          else
-            {
-              inherit mode devicePaths;
-            };
-
-      checkedVdevs =
-        if !(lib.isList vdevs) then
-          throw "declareZfsDataDisk: `vdevs` must be a list, but is a value of type `${builtins.typeOf vdevs}`"
-        else if vdevs == [ ] then
-          throw "declareZfsDataDisk: `vdevs` is empty -- a pool needs at least one vdev."
-        else
-          lib.imap0 checkedVdev vdevs;
-
-      allDevicePaths = lib.concatMap (v: v.devicePaths) checkedVdevs;
-      duplicateDevicePaths = lib.unique (
-        lib.filter (p: lib.count (q: q == p) allDevicePaths > 1) allDevicePaths
-      );
-      checkedVdevsNoDuplicates =
-        if duplicateDevicePaths == [ ] then
-          checkedVdevs
-        else
-          throw "declareZfsDataDisk: the same device path is used in more than one `vdevs` entry (${lib.concatStringsSep ", " duplicateDevicePaths}); each device can only belong to one vdev.";
+      # Shape, per-mode minimum sizes and duplicate-device checks live in
+      # internal/vdevs.nix, shared with declareZfsRootDisk.
+      checkedVdevsNoDuplicates = vdevsLib.checkVdevs "declareZfsDataDisk" vdevs;
 
       # Disko disk-attribute and vdev-member names, both scoped by the
       # POOL name (not the bare `name` argument): the pool name is what
@@ -311,11 +246,6 @@
           diskNames = lib.imap0 (j: _: "${poolName}-vdev${toString i}-disk${toString j}") v.devicePaths;
         }
       ) checkedVdevsNoDuplicates;
-
-      # `null` -> disko's own `""` (the "independent single disk" marker
-      # in its vdev-topology type); any other mode is disko's own string
-      # verbatim.
-      diskoModeFor = mode: if mode == null then "" else mode;
 
       diskAttrs = lib.listToAttrs (
         lib.concatMap (
@@ -341,7 +271,7 @@
       );
 
       topologyVdevs = map (v: {
-        mode = diskoModeFor v.mode;
+        mode = vdevsLib.diskoModeFor v.mode;
         members = v.diskNames;
       }) vdevsWithDiskNames;
 

@@ -144,6 +144,89 @@ let
     system: args: select:
     !(builtins.tryEval (builtins.deepSeq (select (buildFor system args)) true)).success;
 
+  # ── vdevs: the multi-disk form. `devicePath = null` so the shared default
+  #    above does not trip the "exactly one of devicePath/vdevs" check ──
+  buildVdevs =
+    system: args:
+    buildFor system (
+      {
+        devicePath = null;
+        enableEncryption = false;
+      }
+      // args
+    );
+  mirrorVdevs = [
+    {
+      mode = "mirror";
+      devicePaths = [
+        "/dev/disk/by-id/test-disk-a"
+        "/dev/disk/by-id/test-disk-b"
+      ];
+    }
+  ];
+  mirror = buildVdevs "x86_64-linux" { vdevs = mirrorVdevs; };
+  mirrorDisks = mirror.disko.devices.disk;
+  mirrorTopology = mirror.disko.devices.zpool."zroot-testhost".mode.topology.vdev;
+  mirrorArm = buildVdevs "aarch64-linux" { vdevs = mirrorVdevs; };
+  vdevsThrows =
+    args: select:
+    !(builtins.tryEval (builtins.deepSeq (select (buildVdevs "x86_64-linux" args)) true)).success;
+  twoMirrors = buildVdevs "x86_64-linux" {
+    vdevs = [
+      {
+        mode = "mirror";
+        devicePaths = [
+          "/dev/disk/by-id/a"
+          "/dev/disk/by-id/b"
+        ];
+      }
+      {
+        mode = "mirror";
+        devicePaths = [
+          "/dev/disk/by-id/c"
+          "/dev/disk/by-id/d"
+        ];
+      }
+    ];
+  };
+
+  evaluatesVdevsInNixos =
+    vdevs:
+    let
+      sys = nixpkgs.lib.nixosSystem {
+        system = pkgs.stdenv.hostPlatform.system;
+        modules = [
+          (
+            { lib, ... }:
+            {
+              options.disko.devices = lib.mkOption {
+                type = lib.types.attrs;
+                default = { };
+              };
+            }
+          )
+          (myLib.declareZfsRootDisk {
+            vdevs = vdevs;
+            name = "testhost";
+            listOfUsernames = [ "alice" ];
+            usingDiskoZfs = false;
+          })
+          {
+            networking.hostName = "testhost";
+            networking.hostId = "8425e349";
+            system.stateVersion = nixpkgs.lib.trivial.release;
+            users.users.alice.isNormalUser = true;
+            fileSystems."/" = {
+              device = "zroot-testhost/root";
+              fsType = "zfs";
+            };
+            boot.loader.grub.enable = false;
+          }
+        ];
+      };
+    in
+    (builtins.tryEval (builtins.deepSeq sys.config.system.build.toplevel.drvPath true)).success;
+
   # The two places that write the encryption key file. Their BEHAVIOR is
   # tested in checks/zfs-key-file.nix, whose header documents the historical
   # writer drift these eval-only assertions catch without building anything.
@@ -512,6 +595,307 @@ let
     # `boot.initrd.systemd.enable` / `postDeviceCommands`).
     full-nixos-evaluation-encrypted = evaluatesInNixos { enableEncryption = true; };
     full-nixos-evaluation-plain = evaluatesInNixos { enableEncryption = false; };
+
+    # ── vdevs: mirrors / raidz / mixed, like declareZfsDataDisk ──
+    # the single-disk form is untouched: one disk named `main`, and a pool
+    # with NO `mode` key (disko's own default), exactly as before vdevs existed
+    devicepath-form-is-one-disk-named-main = lib.attrNames plain.disko.devices.disk == [ "main" ];
+    devicepath-form-pool-has-no-mode = !(plain.disko.devices.zpool."zroot-testhost" ? mode);
+
+    # a mirror: two disks, ONE mirror vdev naming both as members
+    mirror-two-disks =
+      lib.attrNames mirrorDisks == [
+        "main"
+        "vdev0-disk1"
+      ];
+    mirror-topology-one-mirror-vdev =
+      lib.length mirrorTopology == 1
+      && (lib.head mirrorTopology).mode == "mirror"
+      &&
+        (lib.head mirrorTopology).members == [
+          "main"
+          "vdev0-disk1"
+        ];
+    mirror-topology-type-set =
+      mirror.disko.devices.zpool."zroot-testhost".mode.topology.type == "topology";
+    mirror-devices-assigned =
+      mirrorDisks.main.device == "/dev/disk/by-id/test-disk-a"
+      && mirrorDisks."vdev0-disk1".device == "/dev/disk/by-id/test-disk-b";
+    # every disk holds a member of THE root pool
+    mirror-both-zfs-partitions-join-the-pool = lib.all (
+      d: d.content.partitions.zfs.content.pool == "zroot-testhost"
+    ) (lib.attrValues mirrorDisks);
+    # identical layout on every disk, so mirror/raidz members are the same size
+    mirror-zfs-partitions-same-size =
+      mirrorDisks.main.content.partitions.zfs.end == mirrorDisks."vdev0-disk1".content.partitions.zfs.end;
+    mirror-swap-on-every-disk = lib.all (d: d.content.partitions ? SWAP) (lib.attrValues mirrorDisks);
+    mirror-no-swap-when-zero =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = mirrorVdevs;
+          swapSize = 0;
+        };
+      in
+      lib.all (d: !(d.content.partitions ? SWAP) && d.content.partitions.zfs.size == "100%") (
+        lib.attrValues r.disko.devices.disk
+      );
+    # boot: the first disk keeps /boot; the others get their OWN ESP, mounted
+    # at /boot-<n> so the bootloader can be installed on each
+    mirror-first-esp-is-boot = mirrorDisks.main.content.partitions.ESP.content.mountpoint == "/boot";
+    mirror-second-esp-is-boot-2 =
+      mirrorDisks."vdev0-disk1".content.partitions.ESP.content.mountpoint == "/boot-2";
+    # a dead secondary disk must not drop the machine to the emergency shell
+    mirror-second-esp-is-nofail =
+      lib.elem "nofail"
+        mirrorDisks."vdev0-disk1".content.partitions.ESP.content.mountOptions;
+    mirror-first-esp-is-not-nofail =
+      !(lib.elem "nofail" mirrorDisks.main.content.partitions.ESP.content.mountOptions);
+    mirror-esp-mountpoints-unique =
+      let
+        mps = map (d: d.content.partitions.ESP.content.mountpoint) (
+          lib.attrValues twoMirrors.disko.devices.disk
+        );
+      in
+      lib.length (lib.unique mps) == lib.length mps;
+    mirror-aarch64-second-firmware-mount =
+      mirrorArm.disko.devices.disk."vdev0-disk1".content.partitions.FIRMWARE.content.mountpoint
+      == "/boot-2/firmware"
+      &&
+        mirrorArm.disko.devices.disk.main.content.partitions.FIRMWARE.content.mountpoint
+        == "/boot/firmware";
+    mirror-aarch64-second-esp-mount =
+      mirrorArm.disko.devices.disk."vdev0-disk1".content.partitions.ESP.content.mountpoint == "/boot-2";
+    # legacyBoot: every disk must be able to boot on its own
+    mirror-legacy-boot-ef02-on-every-disk =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = mirrorVdevs;
+          legacyBoot = true;
+        };
+      in
+      lib.all (d: d.content.partitions ? EF02) (lib.attrValues r.disko.devices.disk);
+    mirror-legacy-boot-aarch64-hybrid-on-every-disk =
+      let
+        r = buildVdevs "aarch64-linux" {
+          vdevs = mirrorVdevs;
+          legacyBoot = true;
+        };
+      in
+      lib.all (d: d.content.partitions.FIRMWARE ? hybrid && d.content.efiGptPartitionFirst == false) (
+        lib.attrValues r.disko.devices.disk
+      );
+    # everything that is not disk layout is the same as the one-disk form
+    mirror-datasets-same-as-single =
+      mirror.disko.devices.zpool."zroot-testhost".datasets == (buildFor "x86_64-linux" { })
+      .disko.devices.zpool."zroot-testhost".datasets;
+    mirror-encryption-unchanged =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = mirrorVdevs;
+          enableEncryption = true;
+        };
+      in
+      r.disko.devices.zpool."zroot-testhost".rootFsOptions.keylocation == "file:///tmp/secrets/zpool.key"
+      && r.boot.initrd.systemd.content.services ? "zfs-key-file-setup-zroot-testhost";
+
+    # RAID10-style: two mirrors in one pool
+    two-mirrors-four-disks =
+      lib.attrNames twoMirrors.disko.devices.disk == [
+        "main"
+        "vdev0-disk1"
+        "vdev1-disk0"
+        "vdev1-disk1"
+      ];
+    two-mirrors-two-vdevs =
+      let
+        v = twoMirrors.disko.devices.zpool."zroot-testhost".mode.topology.vdev;
+      in
+      lib.length v == 2
+      &&
+        (builtins.elemAt v 1).members == [
+          "vdev1-disk0"
+          "vdev1-disk1"
+        ];
+    raidz2-and-mixed-modes-allowed =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = [
+            {
+              mode = "raidz2";
+              devicePaths = [
+                "/dev/a"
+                "/dev/b"
+                "/dev/c"
+              ];
+            }
+            {
+              mode = "mirror";
+              devicePaths = [
+                "/dev/d"
+                "/dev/e"
+              ];
+            }
+          ];
+        };
+        v = r.disko.devices.zpool."zroot-testhost".mode.topology.vdev;
+      in
+      map (x: x.mode) v == [
+        "raidz2"
+        "mirror"
+      ];
+    # a one-disk `vdevs` entry works too (independent disk = disko's "" mode)
+    vdevs-single-disk =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = [
+            {
+              mode = null;
+              devicePaths = [ "/dev/a" ];
+            }
+          ];
+        };
+      in
+      lib.attrNames r.disko.devices.disk == [ "main" ]
+      && (lib.head r.disko.devices.zpool."zroot-testhost".mode.topology.vdev).mode == "";
+    # a custom boot layout still works for ONE disk given as vdevs
+    vdevs-single-disk-custom-boot =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = [
+            {
+              mode = null;
+              devicePaths = [ "/dev/a" ];
+            }
+          ];
+          defineBootPartitions.BOOT = {
+            size = "1G";
+            type = "EF00";
+            content = {
+              type = "filesystem";
+              format = "vfat";
+              mountpoint = "/boot";
+            };
+          };
+        };
+      in
+      r.disko.devices.disk.main.content.partitions ? BOOT;
+
+    # GPT partition labels are how fstab and swap find a partition
+    # (/dev/disk/by-partlabel/<label>), so two disks sharing one would make
+    # /boot and /boot-2 -- or both swaps -- the SAME partition. Found by
+    # evaluating against the real disko module; the labels must differ.
+    mirror-partition-labels-unique-across-disks =
+      let
+        labelsOf =
+          r:
+          lib.concatMap (d: lib.mapAttrsToList (_: part: part.label or null) d.content.partitions) (
+            lib.attrValues r.disko.devices.disk
+          );
+        unique =
+          labels:
+          let
+            l = lib.filter (x: x != null) labels;
+          in
+          lib.length (lib.unique l) == lib.length l;
+        cases = [
+          (buildVdevs "x86_64-linux" { vdevs = mirrorVdevs; })
+          (buildVdevs "x86_64-linux" {
+            vdevs = mirrorVdevs;
+            legacyBoot = true;
+          })
+          (buildVdevs "aarch64-linux" { vdevs = mirrorVdevs; })
+          (buildVdevs "aarch64-linux" {
+            vdevs = mirrorVdevs;
+            legacyBoot = true;
+          })
+        ]
+        ++ [ twoMirrors ];
+      in
+      lib.all (r: unique (labelsOf r)) cases;
+    # ... and the first disk keeps the labels it has always had
+    mirror-first-disk-keeps-its-labels =
+      mirrorDisks.main.content.partitions.ESP.label == "ESP"
+      && mirrorDisks.main.content.partitions.SWAP.label == "SWAP";
+    mirror-second-disk-labels-are-numbered =
+      mirrorDisks."vdev0-disk1".content.partitions.ESP.label == "ESP-2"
+      && mirrorDisks."vdev0-disk1".content.partitions.SWAP.label == "SWAP-2";
+
+    mirror-evaluates-in-nixos = evaluatesVdevsInNixos mirrorVdevs;
+
+    # vdevs argument validation -- same rules as declareZfsDataDisk
+    both-devicepath-and-vdevs-throws = buildThrows {
+      vdevs = mirrorVdevs;
+    } (r: r.disko.devices.disk);
+    neither-devicepath-nor-vdevs-throws = vdevsThrows { } (r: r.disko.devices.disk);
+    vdevs-empty-throws = vdevsThrows { vdevs = [ ]; } (r: r.disko.devices.disk);
+    vdevs-not-a-list-throws = vdevsThrows { vdevs = "x"; } (r: r.disko.devices.disk);
+    mirror-one-disk-throws = vdevsThrows {
+      vdevs = [
+        {
+          mode = "mirror";
+          devicePaths = [ "/dev/a" ];
+        }
+      ];
+    } (r: r.disko.devices.disk);
+    raidz2-two-disks-throws = vdevsThrows {
+      vdevs = [
+        {
+          mode = "raidz2";
+          devicePaths = [
+            "/dev/a"
+            "/dev/b"
+          ];
+        }
+      ];
+    } (r: r.disko.devices.disk);
+    mode-null-multi-disk-throws = vdevsThrows {
+      vdevs = [
+        {
+          mode = null;
+          devicePaths = [
+            "/dev/a"
+            "/dev/b"
+          ];
+        }
+      ];
+    } (r: r.disko.devices.disk);
+    invalid-mode-throws = vdevsThrows {
+      vdevs = [
+        {
+          mode = "stripe";
+          devicePaths = [
+            "/dev/a"
+            "/dev/b"
+          ];
+        }
+      ];
+    } (r: r.disko.devices.disk);
+    duplicate-device-throws = vdevsThrows {
+      vdevs = [
+        {
+          mode = "mirror";
+          devicePaths = [
+            "/dev/a"
+            "/dev/b"
+          ];
+        }
+        {
+          mode = "mirror";
+          devicePaths = [
+            "/dev/b"
+            "/dev/c"
+          ];
+        }
+      ];
+    } (r: r.disko.devices.disk);
+    # one custom boot definition cannot describe more than one disk's mounts
+    define-boot-partitions-with-mirror-throws = vdevsThrows {
+      vdevs = mirrorVdevs;
+      defineBootPartitions.BOOT = {
+        size = "1G";
+        type = "EF00";
+      };
+    } (r: r.disko.devices.disk);
 
     # argument validation throws
     invalid-encryption-throws = buildThrows { enableEncryption = "yes"; } (
