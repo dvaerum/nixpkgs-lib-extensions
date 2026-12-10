@@ -126,18 +126,34 @@
     mirror without its partition labels changing); the others are
     `vdev<i>-disk<j>`.
 
-    What a mirrored ROOT needs that a data pool does not is a boot
-    partition per disk, so the machine still boots when either disk dies.
-    The predefined layout therefore gives disk 1 `/boot` as always, and
-    disk N its own ESP, labelled `ESP-N` and mounted at `/boot-N` with
-    `nofail` -- a dead second disk must not drop boot to the emergency
-    shell. This function only creates and mounts those partitions: it does
-    NOT install a bootloader on them. With GRUB, list each in
-    `boot.loader.grub.mirroredBoots`; systemd-boot installs to `/boot`
-    only, so copy `/boot` to the other ESPs yourself (e.g. from
-    `boot.loader.systemd-boot.extraInstallCommands`). `defineBootPartitions`
-    cannot be combined with more than one disk -- one definition has one
-    set of mountpoints -- and throws.
+    What a mirrored ROOT needs that a data pool does not is a bootable
+    copy per disk, so the machine still boots when ANY disk dies. The
+    predefined layout gives disk 1 `/boot` as always, and disk N its own
+    ESP, labelled `ESP-N` and mounted at `/boot-N`. Every ESP is `nofail`
+    once there is more than one disk -- either may be the one that died,
+    and a missing mandatory `/boot` drops boot to the emergency shell. The
+    bootloader is then put on each of them, for whichever of these is
+    enabled (nothing is added for any other):
+
+    - GRUB: one `boot.loader.grub.mirroredBoots` entry per disk. UEFI
+      (`efiSupport`) writes no MBR, so `devices = [ "nodev" ]`; BIOS
+      installs onto each disk itself (give it `legacyBoot` for the `EF02`
+      partition GRUB embeds into). If the host sets `boot.loader.grub.devices`
+      nixpkgs already adds the `/boot` entry, so only the other disks are
+      added.
+    - systemd-boot: it installs to one ESP only, so after it runs
+      (`extraInstallCommands`) `/boot` is copied onto every `/boot-N`. A
+      `/boot-N` that is not mounted -- its disk is missing -- is skipped
+      with a warning rather than failing the rebuild; any other failure
+      still fails it.
+
+    Either way, booting from the survivor needs the firmware to fall back
+    to the removable-media path (`EFI/BOOT/BOOTX64.EFI`, which both
+    bootloaders write) once the boot entry for the dead disk is gone. A
+    degraded pool also takes longer to import: NixOS waits for a DEGRADED
+    pool before continuing. `defineBootPartitions` cannot be combined with
+    more than one disk -- one definition has one set of mountpoints -- and
+    throws.
 
     Operational notes live next to the implementation in
     `lib/disko/README.md` -- including the manual `gdisk` sequence for
@@ -881,16 +897,52 @@
       # its own bootable copy the bootloader can be installed on.
       bootMountpoint =
         number: sub: if number == 1 then "/boot${sub}" else "/boot-${toString number}${sub}";
-      # A secondary ESP must never stop the machine booting when that disk is
-      # the one that died -- without `nofail` the missing /boot-N mount
-      # drops systemd to the emergency shell, which is exactly the failure
-      # a mirror is there to survive.
+      # With more than one disk, any of them may be the one that died, so no
+      # ESP may stop the machine booting: a missing mandatory mount drops
+      # systemd to the emergency shell, which is exactly the failure a mirror
+      # is there to survive (confirmed in a VM booting with only the second
+      # disk). A single disk keeps its mandatory /boot.
       extraBootMountOptions =
-        number:
-        lib.optionals (number != 1) [
+        _number:
+        lib.optionals (lib.length checkedDisks > 1) [
           "nofail"
           "x-systemd.device-timeout=10s"
         ];
+
+      # What puts a bootloader on every ESP, so the machine boots from any
+      # surviving disk. Only for more than one disk: the single-disk form
+      # adds nothing. It acts only for a bootloader that is enabled, and
+      # needs the host's config for that, hence a nested module.
+      mirrorBootModule =
+        { config, pkgs, ... }:
+        let
+          grub = config.boot.loader.grub;
+          primary = lib.head checkedDisks;
+          others = lib.tail checkedDisks;
+          pathOf = d: bootMountpoint d.number "";
+        in
+        {
+          _file = ./declare-zfs-root-disk.nix;
+
+          # GRUB mirrors natively. UEFI writes no MBR ("nodev"); BIOS
+          # installs onto each disk. nixpkgs adds the /boot entry itself
+          # whenever the host sets `grub.devices`, so then only the other
+          # disks are added -- both would install to /boot twice.
+          boot.loader.grub.mirroredBoots = lib.mkIf grub.enable (
+            map (d: {
+              path = pathOf d;
+              efiSysMountPoint = pathOf d;
+              devices = if grub.efiSupport then [ "nodev" ] else [ d.devicePath ];
+            }) (lib.optional (grub.devices == [ ]) primary ++ others)
+          );
+
+          # systemd-boot installs to one ESP only; copy it to the others.
+          boot.loader.systemd-boot.extraInstallCommands = lib.mkIf config.boot.loader.systemd-boot.enable ''
+            ${
+              lib.getExe (import ./internal/sync-boot-script.nix { inherit pkgs; })
+            } ${pathOf primary} ${lib.escapeShellArgs (map pathOf others)}
+          '';
+        };
 
     in
     {
@@ -898,7 +950,9 @@
       # configuration.nix called the function.
       _file = ./declare-zfs-root-disk.nix;
 
-      imports = lib.optional checkedUsingDiskoZfs ./internal/disko-zfs-ignored-properties.nix;
+      imports =
+        lib.optional checkedUsingDiskoZfs ./internal/disko-zfs-ignored-properties.nix
+        ++ lib.optional (lib.length checkedDisks > 1) mirrorBootModule;
 
       boot = {
         supportedFilesystems = [ "zfs" ];

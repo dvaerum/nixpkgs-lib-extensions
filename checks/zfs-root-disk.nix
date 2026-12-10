@@ -190,6 +190,69 @@ let
     ];
   };
 
+  # A real NixOS evaluation of the module with the given extra config, for the
+  # assertions that read what the BOOTLOADER options end up as.
+  bootSys =
+    vdevs: extra: args:
+    (nixpkgs.lib.nixosSystem {
+      system = pkgs.stdenv.hostPlatform.system;
+      modules = [
+        (
+          { lib, ... }:
+          {
+            options.disko.devices = lib.mkOption {
+              type = lib.types.attrs;
+              default = { };
+            };
+          }
+        )
+        (myLib.declareZfsRootDisk (
+          {
+            inherit vdevs;
+            name = "testhost";
+            listOfUsernames = [ "alice" ];
+            usingDiskoZfs = false;
+          }
+          // args
+        ))
+        {
+          networking.hostName = "testhost";
+          networking.hostId = "8425e349";
+          system.stateVersion = nixpkgs.lib.trivial.release;
+          users.users.alice.isNormalUser = true;
+          fileSystems."/" = {
+            device = "zroot-testhost/root";
+            fsType = "zfs";
+          };
+        }
+        extra
+      ];
+    }).config;
+  twoDiskVdevs = mirrorVdevs;
+  fourDiskVdevs = [
+    {
+      mode = "mirror";
+      devicePaths = [
+        "/dev/disk/by-id/a"
+        "/dev/disk/by-id/b"
+      ];
+    }
+    {
+      mode = "mirror";
+      devicePaths = [
+        "/dev/disk/by-id/c"
+        "/dev/disk/by-id/d"
+      ];
+    }
+  ];
+  grubEfi = {
+    boot.loader.grub = {
+      enable = true;
+      efiSupport = true;
+    };
+  };
+  mirroredPaths = c: map (b: b.path) c.boot.loader.grub.mirroredBoots;
+
   evaluatesVdevsInNixos =
     vdevs:
     let
@@ -648,8 +711,30 @@ let
     mirror-second-esp-is-nofail =
       lib.elem "nofail"
         mirrorDisks."vdev0-disk1".content.partitions.ESP.content.mountOptions;
-    mirror-first-esp-is-not-nofail =
-      !(lib.elem "nofail" mirrorDisks.main.content.partitions.ESP.content.mountOptions);
+    # EVERY ESP is nofail on a multi-disk pool: either disk may be the one
+    # that died, and a missing mandatory /boot drops systemd to the emergency
+    # shell (seen in a VM booting the mirror with only the second disk)
+    mirror-every-esp-is-nofail = lib.all (
+      d: lib.elem "nofail" d.content.partitions.ESP.content.mountOptions
+    ) (lib.attrValues mirrorDisks);
+    mirror-four-disks-every-esp-is-nofail = lib.all (
+      d: lib.elem "nofail" d.content.partitions.ESP.content.mountOptions
+    ) (lib.attrValues twoMirrors.disko.devices.disk);
+    # ... but one disk keeps its mandatory /boot, whichever way it is declared
+    single-disk-esp-is-not-nofail =
+      !(lib.elem "nofail" plain.disko.devices.disk.main.content.partitions.ESP.content.mountOptions);
+    single-disk-vdevs-esp-is-not-nofail =
+      let
+        r = buildVdevs "x86_64-linux" {
+          vdevs = [
+            {
+              mode = null;
+              devicePaths = [ "/dev/a" ];
+            }
+          ];
+        };
+      in
+      !(lib.elem "nofail" r.disko.devices.disk.main.content.partitions.ESP.content.mountOptions);
     mirror-esp-mountpoints-unique =
       let
         mps = map (d: d.content.partitions.ESP.content.mountpoint) (
@@ -819,6 +904,99 @@ let
     mirror-second-disk-labels-are-numbered =
       mirrorDisks."vdev0-disk1".content.partitions.ESP.label == "ESP-2"
       && mirrorDisks."vdev0-disk1".content.partitions.SWAP.label == "SWAP-2";
+
+    # ── the bootloader on every ESP ──
+    # GRUB, UEFI, the host sets no devices: one entry per disk, "nodev"
+    # (no MBR to write), each rooted at its own ESP
+    grub-efi-mirrors-every-disk =
+      let
+        c = bootSys twoDiskVdevs grubEfi { };
+      in
+      mirroredPaths c == [
+        "/boot"
+        "/boot-2"
+      ]
+      &&
+        map (b: b.devices) c.boot.loader.grub.mirroredBoots == [
+          [ "nodev" ]
+          [ "nodev" ]
+        ]
+      &&
+        map (b: b.efiSysMountPoint) c.boot.loader.grub.mirroredBoots == [
+          "/boot"
+          "/boot-2"
+        ];
+    grub-efi-four-disks =
+      mirroredPaths (bootSys fourDiskVdevs grubEfi { }) == [
+        "/boot"
+        "/boot-2"
+        "/boot-3"
+        "/boot-4"
+      ];
+    # the host already sets `devices`: nixpkgs then adds the /boot entry
+    # itself, so only the OTHER disks may be added or /boot is installed twice
+    grub-with-host-devices-adds-only-the-others =
+      lib.sort (a: b: a < b) (
+        mirroredPaths (
+          bootSys twoDiskVdevs {
+            boot.loader.grub = {
+              enable = true;
+              efiSupport = true;
+              devices = [ "nodev" ];
+            };
+          } { }
+        )
+      ) == [
+        "/boot"
+        "/boot-2"
+      ];
+    # BIOS GRUB writes the MBR/EF02 of each DISK, so those are the devices
+    grub-bios-installs-to-each-disk =
+      let
+        c = bootSys twoDiskVdevs { boot.loader.grub.enable = true; } { legacyBoot = true; };
+      in
+      map (b: b.devices) c.boot.loader.grub.mirroredBoots == [
+        [ "/dev/disk/by-id/test-disk-a" ]
+        [ "/dev/disk/by-id/test-disk-b" ]
+      ];
+    # NixOS enables GRUB by default, so "disabled" has to be said
+    grub-disabled-adds-nothing =
+      (bootSys twoDiskVdevs { boot.loader.grub.enable = false; } { }).boot.loader.grub.mirroredBoots
+      == [ ];
+    single-disk-grub-adds-nothing =
+      (bootSys [
+        {
+          mode = null;
+          devicePaths = [ "/dev/a" ];
+        }
+      ] grubEfi { }).boot.loader.grub.mirroredBoots == [ ];
+
+    # systemd-boot has no mirroring: after it installs to /boot, copy /boot
+    # onto every other ESP
+    systemd-boot-syncs-every-extra-esp =
+      let
+        c = bootSys twoDiskVdevs { boot.loader.systemd-boot.enable = true; } { };
+        cmd = c.boot.loader.systemd-boot.extraInstallCommands;
+      in
+      lib.hasInfix "sync-boot-mirrors" cmd && lib.hasInfix "/boot /boot-2" cmd;
+    systemd-boot-four-disks-syncs-three =
+      let
+        c = bootSys fourDiskVdevs { boot.loader.systemd-boot.enable = true; } { };
+      in
+      lib.hasInfix "/boot /boot-2 /boot-3 /boot-4" c.boot.loader.systemd-boot.extraInstallCommands;
+    systemd-boot-disabled-adds-no-sync =
+      !(lib.hasInfix "sync-boot-mirrors"
+        (bootSys twoDiskVdevs { } { }).boot.loader.systemd-boot.extraInstallCommands
+      );
+    single-disk-systemd-boot-adds-no-sync =
+      !(lib.hasInfix "sync-boot-mirrors"
+        (bootSys [
+          {
+            mode = null;
+            devicePaths = [ "/dev/a" ];
+          }
+        ] { boot.loader.systemd-boot.enable = true; } { }).boot.loader.systemd-boot.extraInstallCommands
+      );
 
     mirror-evaluates-in-nixos = evaluatesVdevsInNixos mirrorVdevs;
 

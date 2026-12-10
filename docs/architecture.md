@@ -28,6 +28,8 @@ lib/
                     README.md); internal/hardware-key.nix is the
                     hardware-identity key scheme and internal/vdevs.nix
                     the `vdevs` validation, each shared by both
+                    (declareZfsRootDisk also uses internal/sync-boot-script.nix
+                    + scripts/sync-boot-mirrors.sh to copy /boot to mirrors)
   nixos/            the builders -- what this repo is about
     build-configurations.nix        buildConfigurations
     build-nixos-configurations.nix  buildNixosConfigurations
