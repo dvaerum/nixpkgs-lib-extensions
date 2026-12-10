@@ -459,6 +459,38 @@ imports = [
 ];
 ```
 
+Two mirrors in one pool (RAID10-style) -- `vdevs` takes the same list
+as `declareZfsDataDisk`:
+
+```nix
+vdevs = [
+  { mode = "mirror"; devicePaths = [ "/dev/disk/by-id/a" "/dev/disk/by-id/b" ]; }
+  { mode = "mirror"; devicePaths = [ "/dev/disk/by-id/c" "/dev/disk/by-id/d" ]; }
+];
+```
+
+Or one raidz2 vdev:
+
+```nix
+vdevs = [
+  { mode = "raidz2"; devicePaths = [ "/dev/disk/by-id/a" "/dev/disk/by-id/b" "/dev/disk/by-id/c" ]; }
+];
+```
+
+The host config that goes with a mirrored root -- the bootloader is put
+on every disk for whichever of these is enabled:
+
+```nix
+# systemd-boot: /boot is copied to /boot-2, /boot-3, ... after each install
+boot.loader.systemd-boot.enable = true;
+
+# GRUB, UEFI: one entry per disk is added for you; leave `devices` unset
+boot.loader.grub = { enable = true; efiSupport = true; };
+
+# GRUB, BIOS: also pass `legacyBoot = true` to declareZfsRootDisk
+boot.loader.grub.enable = true;
+```
+
 ### Type
 
 ```

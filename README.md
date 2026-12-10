@@ -70,7 +70,8 @@ namespaced duplicates exist for discoverability.
 
 - `declareZfsRootDisk` (disko): a complete ZFS root disk as one call —
   GPT partitions, pool, standard datasets plus one per user, optional
-  encryption and extra datasets.
+  encryption and extra datasets; a mirrored or raidz root with
+  `vdevs`, booting from any surviving disk.
   [lib/disko/README.md](lib/disko/README.md) collects the operational
   notes that go with it, such as the hybrid MBR a Raspberry Pi bootrom
   needs to find its firmware partition on a GPT disk

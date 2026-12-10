@@ -82,3 +82,22 @@ full reasoning and the manual RECOVERY procedure after a motherboard
 swap.
 
 
+## Mirrored root (`vdevs`)
+
+`declareZfsRootDisk { vdevs = [ { mode = "mirror"; devicePaths = [ a b ]; } ]; ... }`
+builds a mirrored root pool; see its doc comment (`docs/lib.md`) for
+the arguments and for how the boot partitions and bootloader are set up.
+What to know when running one:
+
+- Each disk has its own ESP, mounted at `/boot`, `/boot-2`, ... All are
+  `nofail`, so the machine boots with any one disk missing.
+- A degraded boot is slow -- about 80 s against 18 s healthy in the VM it
+  was tested in. NixOS deliberately waits for a missing disk before
+  importing the pool degraded; it is not a hang.
+- Check the pool with `zpool status <pool>`; a missing disk shows as
+  `DEGRADED`, and when it returns the pool resilvers on its own.
+- Rebuild with every disk present after re-attaching or replacing one:
+  GRUB cannot refuse to install into an unmounted mirror, and the
+  systemd-boot sync skips one.
+- Verified in a VM for systemd-boot and for GRUB with UEFI; GRUB with
+  BIOS (`legacyBoot = true`) is covered by evaluation tests only.
