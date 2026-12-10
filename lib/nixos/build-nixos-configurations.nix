@@ -118,10 +118,14 @@ in
     : - `homeAutoUpgradeFlakeRef` (the LIVE ref that timer tracks -- always
     :   explicit; `loginFlakeRef` is never reused for it, see
     :   `homeManagerAutoUpgradeModule`)
+    : - `homeAutoUpgradeAcceptFlakeConfig` (apply that flake's
+    :   `nixConfig` on each run; off by default)
     : - `systemAutoUpgrade` (keep the HOST current on a timer, and own
     :   its reboot policy; see `systemAutoUpgradeModule`)
     : - `systemAutoUpgradeFlakeRef` (the LIVE ref that timer tracks --
     :   always explicit, for the same reason its home twin is)
+    : - `systemAutoUpgradeAcceptFlakeConfig` (apply that flake's
+    :   `nixConfig` on each run, as root; off by default)
     : - `systemGarbageCollect` (prune stale system generations on a
     :   timer; see `systemGarbageCollectModule`. OFF by default, unlike
     :   the auto-upgrade arguments)

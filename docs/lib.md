@@ -1290,10 +1290,14 @@ buildNixosConfigurations ::
   - `homeAutoUpgradeFlakeRef` (the LIVE ref that timer tracks -- always
     explicit; `loginFlakeRef` is never reused for it, see
     `homeManagerAutoUpgradeModule`)
+  - `homeAutoUpgradeAcceptFlakeConfig` (apply that flake's
+    `nixConfig` on each run; off by default)
   - `systemAutoUpgrade` (keep the HOST current on a timer, and own
     its reboot policy; see `systemAutoUpgradeModule`)
   - `systemAutoUpgradeFlakeRef` (the LIVE ref that timer tracks --
     always explicit, for the same reason its home twin is)
+  - `systemAutoUpgradeAcceptFlakeConfig` (apply that flake's
+    `nixConfig` on each run, as root; off by default)
   - `systemGarbageCollect` (prune stale system generations on a
     timer; see `systemGarbageCollectModule`. OFF by default, unlike
     the auto-upgrade arguments)
@@ -1536,6 +1540,15 @@ homeManagerAutoUpgradeModule :: Attribute -> Module
   cannot be scanned for users at evaluation time, so a home built
   that way does not exist to carry a timer. No configuration exists
   in which such a fallback both fires and is useful.
+
+- **acceptFlakeConfig**
+  The `acceptFlakeConfig` option's default -- the builder's
+  `homeAutoUpgradeAcceptFlakeConfig`. Default `false`.
+
+- **flakeNixConfig**
+  The `nixConfig` of the flake being built, which the "ignored
+  nixConfig" warning inspects. The builders read it from
+  `inputs.self`'s `flake.nix`. Default `{ }` (never warns).
 
 - **homeManagerPackage**
   The home-manager CLI to run. Defaults to `pkgs.home-manager` when
@@ -1784,8 +1797,8 @@ nixpkgs release, with a WARNING for any home actually relying on
 that moving default, naming the two pin recipes: the user's own
 `home.nix`, or fleet-wide via a shared `homeModules` entry.
 
-- **nixpkgs, group, specialArgs, tags, patches, nixpkgsConfig, overlays, allowedUnfreePackages, permittedInsecurePackages, rootPath, homeManager, inputContributions, traceDiscoveredUsers, homeAutoUpgrade, homeAutoUpgradeFlakeRef**
-  Shared options (see `mkNixosSystem`). The last two are live here:
+- **nixpkgs, group, specialArgs, tags, patches, nixpkgsConfig, overlays, allowedUnfreePackages, permittedInsecurePackages, rootPath, homeManager, inputContributions, traceDiscoveredUsers, homeAutoUpgrade, homeAutoUpgradeFlakeRef, homeAutoUpgradeAcceptFlakeConfig**
+  Shared options (see `mkNixosSystem`). The last three are live here:
   this builder produces exactly the standalone homes
   `homeManagerAutoUpgradeModule` times.
 
@@ -2105,13 +2118,20 @@ mkNixosSystem :: Attribute -> NixosSystem
   ref (`git+https://...`); a flake INPUT resolves to an immutable
   store path and can never see a new commit. Default `null`.
 
+- **systemAutoUpgradeAcceptFlakeConfig**
+  Whether that rebuild passes `--accept-flake-config`, applying the
+  flake's `nixConfig` -- its extra binary caches and keys, and every
+  other setting in it, as root. Default `false`; while off, a
+  `nixConfig` that Nix would ignore makes the build warn, naming the
+  settings. Sets the default of `services.systemAutoUpgrade.acceptFlakeConfig`.
+
 - **systemGarbageCollect**
   Whether the host gets `systemGarbageCollectModule`, which prunes
   old system generations on its own timer and never writes `nix.gc`.
   Default `false`; tune via `services.systemGarbageCollect.*`.
 
-- **homeAutoUpgrade, homeAutoUpgradeFlakeRef**
-  The same pair for STANDALONE homes, feeding
+- **homeAutoUpgrade, homeAutoUpgradeFlakeRef, homeAutoUpgradeAcceptFlakeConfig**
+  The same settings for STANDALONE homes, feeding
   `homeManagerAutoUpgradeModule`. Accepted and IGNORED by this
   builder, which produces no standalone homes -- they apply through
   `mkHomeConfiguration`/`buildHomeConfigurations`, and through
@@ -2517,6 +2537,15 @@ systemAutoUpgradeModule :: Attribute -> Module
   The `flakeRef` option's default -- the builder's
   `systemAutoUpgradeFlakeRef`. `null` warns at evaluation time when
   `enable` is on, and creates nothing. Default `null`.
+
+- **acceptFlakeConfig**
+  The `acceptFlakeConfig` option's default -- the builder's
+  `systemAutoUpgradeAcceptFlakeConfig`. Default `false`.
+
+- **flakeNixConfig**
+  The `nixConfig` of the flake being built, which the "ignored
+  nixConfig" warning inspects. The builders read it from
+  `inputs.self`'s `flake.nix`. Default `{ }` (never warns).
 
 
 

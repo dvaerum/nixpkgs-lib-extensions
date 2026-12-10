@@ -70,6 +70,15 @@
     : that way does not exist to carry a timer. No configuration exists
     : in which such a fallback both fires and is useful.
 
+    acceptFlakeConfig
+    : The `acceptFlakeConfig` option's default -- the builder's
+    : `homeAutoUpgradeAcceptFlakeConfig`. Default `false`.
+
+    flakeNixConfig
+    : The `nixConfig` of the flake being built, which the "ignored
+    : nixConfig" warning inspects. The builders read it from
+    : `inputs.self`'s `flake.nix`. Default `{ }` (never warns).
+
     homeManagerPackage
     : The home-manager CLI to run. Defaults to `pkgs.home-manager` when
     : `null`, which is right for a standalone caller; the builders pass
@@ -86,6 +95,8 @@
     {
       enable ? true,
       flakeRef ? null,
+      acceptFlakeConfig ? false,
+      flakeNixConfig ? { },
       homeManagerPackage ? null,
       systemManaged ? false,
     }:
@@ -166,7 +177,8 @@
               "--on-result"
               "${resultFragment}"
             ]
-            ++ lib.optional cfg.desktop.enable "--desktop-notify";
+            ++ lib.optional cfg.desktop.enable "--desktop-notify"
+            ++ lib.optional cfg.acceptFlakeConfig "--accept-flake-config";
 
             # Detached for the same reason the interactive wrapper is
             # (see `detachedRun`): the switch this unit runs restarts
@@ -184,6 +196,9 @@
             statusLine = "${scripts.status}/bin/hm-auto-upgrade-status --only-failures ${stateFile} || true";
 
             wanted = cfg.enable && !systemManaged && cfg.flakeRef != null;
+
+            flakeConfig = import ./internal/flake-nix-config.nix { inherit lib; };
+            ignoredFlakeSettings = flakeConfig.ignoredSettings flakeNixConfig;
           in
           {
             options.services.homeManagerAutoUpgrade = {
@@ -213,6 +228,27 @@
                   `homeAutoUpgradeFlakeRef` and never from `loginFlakeRef` --
                   see this module's own doc comment for why that
                   fallback cannot work. `null` warns.
+                '';
+              };
+
+              acceptFlakeConfig = mkOption {
+                type = types.bool;
+                default = acceptFlakeConfig;
+                description = ''
+                  Apply the tracked flake's `nixConfig` on each run --
+                  typically its extra binary caches and their signing
+                  keys. Seeded by the builder's
+                  `homeAutoUpgradeAcceptFlakeConfig`. home-manager has no
+                  `--accept-flake-config` flag, so it travels in
+                  `NIX_CONFIG` and reaches every nix call of the run.
+
+                  Off by default, as in Nix itself: it applies EVERY
+                  `nixConfig` setting, not only caches. The nix daemon
+                  honours caches, keys and build settings from this user
+                  only if they are in `nix.settings.trusted-users`; for
+                  anyone else those parts have no effect. While it is off
+                  and the flake being built sets something Nix would
+                  ignore, the build warns and names those settings.
                 '';
               };
 
@@ -456,7 +492,15 @@
                   ''
                   ++ lib.optional (cfg.enable && !systemManaged && cfg.flakeRef == null) ''
                     nixpkgs-lib-extensions: services.homeManagerAutoUpgrade is enabled for `${config.home.username}` but no LIVE flake reference is available, so no timer is created. Set the builder's `homeAutoUpgradeFlakeRef` argument (or `services.homeManagerAutoUpgrade.flakeRef`) to a mutable ref like `"git+https://..."`. A `loginFlakeRef` that is a flake INPUT cannot be used: it resolves to an immutable /nix/store path, which can never pick up a new commit. If you update this home yourself, set `services.homeManagerAutoUpgrade.enable = false;`.
-                  '';
+                  ''
+                  ++ lib.optional (wanted && !cfg.acceptFlakeConfig && ignoredFlakeSettings != [ ]) (
+                    flakeConfig.warning {
+                      settings = ignoredFlakeSettings;
+                      option = "services.homeManagerAutoUpgrade.acceptFlakeConfig";
+                      builderArg = "homeAutoUpgradeAcceptFlakeConfig";
+                      runsAs = "as `${config.home.username}`";
+                    }
+                  );
               }
 
               (lib.mkIf wanted {

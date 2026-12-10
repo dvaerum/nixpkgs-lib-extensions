@@ -116,8 +116,8 @@ in
     that moving default, naming the two pin recipes: the user's own
     `home.nix`, or fleet-wide via a shared `homeModules` entry.
 
-    nixpkgs, group, specialArgs, tags, patches, nixpkgsConfig, overlays, allowedUnfreePackages, permittedInsecurePackages, rootPath, homeManager, inputContributions, traceDiscoveredUsers, homeAutoUpgrade, homeAutoUpgradeFlakeRef
-    : Shared options (see `mkNixosSystem`). The last two are live here:
+    nixpkgs, group, specialArgs, tags, patches, nixpkgsConfig, overlays, allowedUnfreePackages, permittedInsecurePackages, rootPath, homeManager, inputContributions, traceDiscoveredUsers, homeAutoUpgrade, homeAutoUpgradeFlakeRef, homeAutoUpgradeAcceptFlakeConfig
+    : Shared options (see `mkNixosSystem`). The last three are live here:
     : this builder produces exactly the standalone homes
     : `homeManagerAutoUpgradeModule` times.
   */

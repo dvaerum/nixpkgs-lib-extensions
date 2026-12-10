@@ -40,6 +40,23 @@ let
   # the launcher is a store path; its TEXT is the detachedRun fragment
   launcherOf = cfg: builtins.readFile (execStartOf cfg);
 
+  # the flake being built (inputs.self) carries a nixConfig; rootPath
+  # stays on the example so alice's home still exists
+  withNixConfig =
+    fixture: extra:
+    (homesWith (
+      {
+        inputs = inputs // {
+          self = {
+            outPath = toString fixture;
+          };
+        };
+        rootPath = inputs.self;
+      }
+      // extra
+    )).alice.config;
+  nixConfigWarnings = cfg: lib.filter (w: lib.hasInfix "--accept-flake-config" w) cfg.warnings;
+
   # a system-managed home: dave is NOT in the example's loginHomes, so
   # laptop builds his home into the system via home-manager's NixOS module
   systemManaged = laptop.config.home-manager.users.dave;
@@ -81,6 +98,57 @@ in
     in
     cfg.systemd.user.timers ? hm-auto-upgrade
     && cfg.services.homeManagerAutoUpgrade.flakeRef == liveRef;
+
+  # ── the flake's nixConfig: off by default, one builder arg turns it on ──
+  auto-upgrade-flake-config-off-by-default =
+    !(lib.hasInfix "--accept-flake-config" (launcherOf withRef))
+    && withRef.services.homeManagerAutoUpgrade.acceptFlakeConfig == false;
+
+  auto-upgrade-flake-config-accepted-when-enabled = lib.hasInfix "--accept-flake-config" (
+    launcherOf
+      (homesWith {
+        homeAutoUpgradeFlakeRef = liveRef;
+        homeAutoUpgradeAcceptFlakeConfig = true;
+      }).alice.config
+  );
+
+  # off + a nixConfig Nix would ignore -> say so, naming exactly the
+  # ignored settings and the HOME builder argument
+  auto-upgrade-warns-about-ignored-flake-config =
+    let
+      ws = nixConfigWarnings (
+        withNixConfig ../../fixtures/flake-nixconfig { homeAutoUpgradeFlakeRef = liveRef; }
+      );
+      w = lib.head ws;
+    in
+    lib.length ws == 1
+    && lib.hasInfix "extra-substituters, extra-trusted-public-keys" w
+    && lib.hasInfix "homeAutoUpgradeAcceptFlakeConfig" w
+    && !(lib.hasInfix "bash-prompt" w)
+    && !(lib.hasInfix "extra-trusted-substituters" w);
+
+  auto-upgrade-no-warning-for-harmless-flake-config =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig-harmless { homeAutoUpgradeFlakeRef = liveRef; }
+    ) == [ ];
+
+  auto-upgrade-no-warning-when-flake-config-accepted =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig {
+        homeAutoUpgradeFlakeRef = liveRef;
+        homeAutoUpgradeAcceptFlakeConfig = true;
+      }
+    ) == [ ];
+
+  # no timer -> nothing for the flag to affect
+  auto-upgrade-no-flake-config-warning-without-timer =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig {
+        homeAutoUpgradeFlakeRef = liveRef;
+        homeAutoUpgrade = false;
+      }
+    ) == [ ]
+    && nixConfigWarnings (withNixConfig ../../fixtures/flake-nixconfig { }) == [ ];
 
   # ── the timer itself ──
   auto-upgrade-timer-defaults =

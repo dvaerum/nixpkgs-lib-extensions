@@ -17,6 +17,7 @@
 #   --pre-command <path>      shell fragment SOURCED before the switch
 #   --on-result <path>        program EXECUTED after, sees $RESULT
 #   --desktop-notify          allow desktop notifications
+#   --accept-flake-config     apply the flake's nixConfig (caches, keys, ...)
 #
 # Unlike the login bootstrap, the target attribute is resolved HERE, at
 # run time: the whole point is to track a ref whose outputs may have
@@ -46,6 +47,7 @@ git_credentials=""
 pre_command=""
 on_result=""
 desktop_notify=0
+accept_flake_config=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -61,6 +63,7 @@ while [ $# -gt 0 ]; do
     --pre-command) [ $# -ge 2 ] || require_value --pre-command; pre_command="$2"; shift 2 ;;
     --on-result) [ $# -ge 2 ] || require_value --on-result; on_result="$2"; shift 2 ;;
     --desktop-notify) desktop_notify=1; shift ;;
+    --accept-flake-config) accept_flake_config=1; shift ;;
     *)
       echo "hm-auto-upgrade: unknown argument: $1" >&2
       usage
@@ -91,6 +94,11 @@ config_dir="${XDG_CONFIG_HOME:-${HOME}/.config}/hm-auto-upgrade"
 # home-manager runs internally, which no flag of ours would reach.
 export NIX_CONFIG="tarball-ttl = 0
 ${NIX_CONFIG:-}"
+# home-manager has no --accept-flake-config flag; same route, same reach.
+if [ "${accept_flake_config}" -eq 1 ]; then
+  export NIX_CONFIG="accept-flake-config = true
+${NIX_CONFIG}"
+fi
 
 # ---------------------------------------------------------------- state
 # Read the PREVIOUS outcome before overwriting: a success is only worth

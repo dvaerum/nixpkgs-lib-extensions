@@ -877,6 +877,12 @@ directory added since the last rebuild takes effect without one. The
 switch runs through `detachedRun`, so activation restarting user units
 cannot kill it mid-flight.
 
+To let the run use the flake's own `nixConfig` caches, set
+`homeAutoUpgradeAcceptFlakeConfig = true` -- read
+[The flake's own nixConfig](#the-flakes-own-nixconfig) first. The nix
+daemon honours caches, keys and build settings from the user only if
+they are in `nix.settings.trusted-users`.
+
 ### Scheduling
 
 | option | default | |
@@ -1222,6 +1228,43 @@ The credential chain is narrowed to store-only **whether or not** a file
 is configured: `GIT_TERMINAL_PROMPT=0` does not govern a credential
 *helper*, and an ambient one hangs an unattended unit exactly as
 described for the home timer above.
+
+### The flake's own nixConfig
+
+A `flake.nix` can carry `nixConfig` -- typically extra binary caches and
+their signing keys. Nix ignores almost all of it unless it is told to
+trust it, and an unattended run has no terminal to ask on, so by default
+the upgrade builds without those caches (from source, where only that
+cache had the package). One builder argument per engine turns it on:
+
+```nix
+_defaults = {
+  systemAutoUpgradeAcceptFlakeConfig = true;  # nixos-rebuild --accept-flake-config
+  homeAutoUpgradeAcceptFlakeConfig = true;    # the same, for standalone homes
+};
+```
+
+They seed `services.systemAutoUpgrade.acceptFlakeConfig` and
+`services.homeManagerAutoUpgrade.acceptFlakeConfig`, and are two because
+the two engines can track different repositories -- two trust
+decisions. The home engine passes it through `NIX_CONFIG`, since
+home-manager has no such flag.
+
+Both are **off by default**, as in Nix itself, because the switch is all
+or nothing: it applies **every** `nixConfig` setting, not only caches --
+`require-sigs = false`, `sandbox = false`, a `post-build-hook`, and
+the rest of `nix.conf` -- as root for the system engine. Turn it on only
+for a flake whose `nixConfig` you control and review. To use a cache
+without it, put the cache and its key in the host's `nix.settings`
+instead.
+
+While it is off, an enabled engine **warns at build time** when the
+flake being built sets anything Nix would ignore, naming those settings.
+The five settings Nix always applies (`bash-prompt*`, `flake-registry`,
+`commit-lock-file-summary`) and empty values do not count. The flake
+inspected is `inputs.self` -- during an unattended run that is the
+newly fetched commit, so the warning describes exactly what is being
+applied and lands in the engine's journal.
 
 ### Reporting
 

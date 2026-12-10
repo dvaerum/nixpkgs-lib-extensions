@@ -317,13 +317,20 @@ in
     : ref (`git+https://...`); a flake INPUT resolves to an immutable
     : store path and can never see a new commit. Default `null`.
 
+    systemAutoUpgradeAcceptFlakeConfig
+    : Whether that rebuild passes `--accept-flake-config`, applying the
+    : flake's `nixConfig` -- its extra binary caches and keys, and every
+    : other setting in it, as root. Default `false`; while off, a
+    : `nixConfig` that Nix would ignore makes the build warn, naming the
+    : settings. Sets the default of `services.systemAutoUpgrade.acceptFlakeConfig`.
+
     systemGarbageCollect
     : Whether the host gets `systemGarbageCollectModule`, which prunes
     : old system generations on its own timer and never writes `nix.gc`.
     : Default `false`; tune via `services.systemGarbageCollect.*`.
 
-    homeAutoUpgrade, homeAutoUpgradeFlakeRef
-    : The same pair for STANDALONE homes, feeding
+    homeAutoUpgrade, homeAutoUpgradeFlakeRef, homeAutoUpgradeAcceptFlakeConfig
+    : The same settings for STANDALONE homes, feeding
     : `homeManagerAutoUpgradeModule`. Accepted and IGNORED by this
     : builder, which produces no standalone homes -- they apply through
     : `mkHomeConfiguration`/`buildHomeConfigurations`, and through

@@ -66,6 +66,9 @@ lib/
       home-gcroots-tmpfiles.nix  the per-user gcroots directory
                       (systemd.tmpfiles.settings) shared by mk-system.nix
                       and the bootstrap module
+      flake-nix-config.nix  the building flake's nixConfig as both
+                      auto-upgrade engines see it: what Nix ignores
+                      without --accept-flake-config, and the warning
       bootstrap-script.nix  wiring for scripts/ -- as are
       auto-upgrade-script.nix, system-auto-upgrade-script.nix and
       garbage-collect-script.nix and home-gc-root-script.nix (the

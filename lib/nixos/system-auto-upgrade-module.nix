@@ -77,11 +77,22 @@
     : The `flakeRef` option's default -- the builder's
     : `systemAutoUpgradeFlakeRef`. `null` warns at evaluation time when
     : `enable` is on, and creates nothing. Default `null`.
+
+    acceptFlakeConfig
+    : The `acceptFlakeConfig` option's default -- the builder's
+    : `systemAutoUpgradeAcceptFlakeConfig`. Default `false`.
+
+    flakeNixConfig
+    : The `nixConfig` of the flake being built, which the "ignored
+    : nixConfig" warning inspects. The builders read it from
+    : `inputs.self`'s `flake.nix`. Default `{ }` (never warns).
   */
   systemAutoUpgradeModule =
     {
       enable ? true,
       flakeRef ? null,
+      acceptFlakeConfig ? false,
+      flakeNixConfig ? { },
     }:
     {
       _file = ./system-auto-upgrade-module.nix;
@@ -202,6 +213,9 @@
             statusLine = "${scripts.status}/bin/nixos-upgrade-status --only-news --pending-file ${pendingFile} --state-file ${stateFile} || true";
 
             wanted = cfg.enable && cfg.flakeRef != null;
+
+            flakeConfig = import ./internal/flake-nix-config.nix { inherit lib; };
+            ignoredFlakeSettings = flakeConfig.ignoredSettings flakeNixConfig;
           in
           {
             options.services.systemAutoUpgrade = {
@@ -229,6 +243,25 @@
                   a ref pinned to a revision can never pick up a new
                   commit, so the timer would rebuild the same thing
                   forever.
+                '';
+              };
+
+              acceptFlakeConfig = mkOption {
+                type = types.bool;
+                default = acceptFlakeConfig;
+                description = ''
+                  Pass `--accept-flake-config`, so the upgrade applies the
+                  tracked flake's `nixConfig` -- typically its extra
+                  binary caches and their signing keys. Seeded by the
+                  builder's `systemAutoUpgradeAcceptFlakeConfig`.
+
+                  Off by default, as in Nix itself: it applies EVERY
+                  `nixConfig` setting, as root, not only caches --
+                  `require-sigs`, `sandbox`, `post-build-hook` and the
+                  rest. Turn it on only for a flake whose `nixConfig` you
+                  control and review. While it is off and the flake
+                  being built sets something Nix would ignore, the build
+                  warns and names those settings.
                 '';
               };
 
@@ -586,9 +619,18 @@
 
             config = lib.mkMerge [
               {
-                warnings = lib.optional (cfg.enable && cfg.flakeRef == null) ''
-                  nixpkgs-lib-extensions: services.systemAutoUpgrade is enabled for `${config.networking.hostName}` but no flake reference is configured, so nothing is created. Set the builder's `systemAutoUpgradeFlakeRef` argument (or `services.systemAutoUpgrade.flakeRef`) to a mutable ref like `"git+https://..."`. If you update this host yourself, set `services.systemAutoUpgrade.enable = false;`.
-                '';
+                warnings =
+                  lib.optional (cfg.enable && cfg.flakeRef == null) ''
+                    nixpkgs-lib-extensions: services.systemAutoUpgrade is enabled for `${config.networking.hostName}` but no flake reference is configured, so nothing is created. Set the builder's `systemAutoUpgradeFlakeRef` argument (or `services.systemAutoUpgrade.flakeRef`) to a mutable ref like `"git+https://..."`. If you update this host yourself, set `services.systemAutoUpgrade.enable = false;`.
+                  ''
+                  ++ lib.optional (wanted && !cfg.acceptFlakeConfig && ignoredFlakeSettings != [ ]) (
+                    flakeConfig.warning {
+                      settings = ignoredFlakeSettings;
+                      option = "services.systemAutoUpgrade.acceptFlakeConfig";
+                      builderArg = "systemAutoUpgradeAcceptFlakeConfig";
+                      runsAs = "as root";
+                    }
+                  );
               }
 
               (lib.mkIf wanted {
@@ -625,6 +667,7 @@
                   dates = mkBuilderDefault cfg.schedule;
                   persistent = mkBuilderDefault cfg.persistent;
                   randomizedDelaySec = mkBuilderDefault "${toString cfg.randomizedDelaySec}s";
+                  flags = lib.optional cfg.acceptFlakeConfig "--accept-flake-config";
                 };
 
                 systemd.services.nixos-upgrade = {

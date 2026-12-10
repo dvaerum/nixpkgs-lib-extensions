@@ -30,6 +30,26 @@ let
   withoutRef = (hostWith { }).config;
   disabled = (hostWith { systemAutoUpgrade = false; }).config;
 
+  # the flake being built (inputs.self) carries a nixConfig; rootPath
+  # stays on the example so nothing else about the host changes
+  withNixConfig =
+    fixture: extra:
+    (hostWith (
+      {
+        inputs = inputs // {
+          self = {
+            outPath = toString fixture;
+          };
+        };
+        rootPath = inputs.self;
+      }
+      // extra
+    )).config;
+  nixConfigWarnings = cfg: lib.filter (w: lib.hasInfix "--accept-flake-config" w) cfg.warnings;
+  ignoringHost = withNixConfig ../../fixtures/flake-nixconfig {
+    systemAutoUpgradeFlakeRef = liveRef;
+  };
+
   # the ExecStart is one escaped command line; asserting on its TEXT is
   # what proves an option actually reaches the script rather than merely
   # being declared
@@ -54,6 +74,57 @@ in
   # <ref> --upgrade`, updating root's nix-channel subscription on every
   # unattended run -- confirmed live on a real deployed host.
   system-auto-upgrade-engine-does-not-touch-channels = withRef.system.autoUpgrade.upgrade == false;
+
+  # ── the flake's nixConfig: off by default, one builder arg turns it on ──
+  system-auto-upgrade-flake-config-off-by-default =
+    !(lib.elem "--accept-flake-config" withRef.system.autoUpgrade.flags)
+    && withRef.services.systemAutoUpgrade.acceptFlakeConfig == false;
+
+  system-auto-upgrade-flake-config-accepted-when-enabled =
+    lib.elem "--accept-flake-config"
+      (hostWith {
+        systemAutoUpgradeFlakeRef = liveRef;
+        systemAutoUpgradeAcceptFlakeConfig = true;
+      }).config.system.autoUpgrade.flags;
+
+  # off + a nixConfig Nix would ignore -> say so, naming exactly the
+  # ignored settings: not the always-applied bash-prompt, not the empty
+  # extra-trusted-substituters
+  system-auto-upgrade-warns-about-ignored-flake-config =
+    let
+      ws = nixConfigWarnings ignoringHost;
+      w = lib.head ws;
+    in
+    lib.length ws == 1
+    && lib.hasInfix "extra-substituters, extra-trusted-public-keys" w
+    && lib.hasInfix "systemAutoUpgradeAcceptFlakeConfig" w
+    && !(lib.hasInfix "bash-prompt" w)
+    && !(lib.hasInfix "extra-trusted-substituters" w);
+
+  # nothing the upgrade would miss -> nothing to warn about
+  system-auto-upgrade-no-warning-for-harmless-flake-config =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig-harmless { systemAutoUpgradeFlakeRef = liveRef; }
+    ) == [ ];
+
+  system-auto-upgrade-no-warning-when-flake-config-accepted =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig {
+        systemAutoUpgradeFlakeRef = liveRef;
+        systemAutoUpgradeAcceptFlakeConfig = true;
+      }
+    ) == [ ];
+
+  # no engine (switched off, or no ref to track) -> the flag would affect
+  # nothing, so neither would the warning
+  system-auto-upgrade-no-flake-config-warning-without-engine =
+    nixConfigWarnings (
+      withNixConfig ../../fixtures/flake-nixconfig {
+        systemAutoUpgradeFlakeRef = liveRef;
+        systemAutoUpgrade = false;
+      }
+    ) == [ ]
+    && nixConfigWarnings (withNixConfig ../../fixtures/flake-nixconfig { }) == [ ];
 
   # `boot` is the whole point: with `switch` upstream would activate a
   # new kernel's userspace behind our back, and the reboot decision

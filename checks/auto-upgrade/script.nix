@@ -91,6 +91,17 @@ pkgs.runCommand "home-manager-auto-upgrade-script-test" { } ''
   captured=$("$up" "''${base[@]}" --pre-command ${pkgs.writeShellScript "show-ttl" ''echo "TTL=[$NIX_CONFIG]"''} 2>&1)
   echo "$captured" | grep -q "tarball-ttl = 0"
 
+  # ── the flake's nixConfig: ignored unless asked, then for EVERY nix call ──
+  # home-manager has no --accept-flake-config flag of its own, and its
+  # internal `nix build` is out of reach of any flag we pass -- so it
+  # travels in NIX_CONFIG like tarball-ttl above
+  show_config=${pkgs.writeShellScript "show-config" ''echo "CONFIG=[$NIX_CONFIG]"''}
+  captured=$("$up" "''${base[@]}" --pre-command "$show_config" 2>&1)
+  ! echo "$captured" | grep -q "accept-flake-config"
+  captured=$("$up" "''${base[@]}" --accept-flake-config --pre-command "$show_config" 2>&1)
+  echo "$captured" | grep -q "accept-flake-config = true"
+  echo "$captured" | grep -q "tarball-ttl = 0"
+
   # ── generation pruning ──
   : > "$PRUNE_RECORD"
   "$up" "''${base[@]}" --keep-generations 7

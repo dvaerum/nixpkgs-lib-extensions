@@ -49,6 +49,7 @@ in
       loginReactivate ? "never",
       systemAutoUpgrade ? true,
       systemAutoUpgradeFlakeRef ? null,
+      systemAutoUpgradeAcceptFlakeConfig ? false,
       systemGarbageCollect ? false,
       traceDiscoveredUsers ? true,
       wrapHomeManagerSwitch ? true,
@@ -379,6 +380,10 @@ in
       autoUpgradeModule = self.systemAutoUpgradeModule {
         enable = systemAutoUpgrade;
         flakeRef = systemAutoUpgradeFlakeRef;
+        acceptFlakeConfig = systemAutoUpgradeAcceptFlakeConfig;
+        # the auto-upgrade builds the newly fetched commit, so during a
+        # run inputs.self IS the flake being upgraded to
+        flakeNixConfig = (import ./flake-nix-config.nix { inherit lib; }).read (inputs.self or null);
       };
 
       # Nothing else removes a generation, so without this a host grows

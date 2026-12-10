@@ -159,6 +159,10 @@ in
               (self.homeManagerAutoUpgradeModule {
                 enable = args.homeAutoUpgrade or true;
                 flakeRef = args.homeAutoUpgradeFlakeRef or null;
+                acceptFlakeConfig = args.homeAutoUpgradeAcceptFlakeConfig or false;
+                # the timer's run builds the newly fetched commit, so
+                # during a run inputs.self IS the flake being switched to
+                flakeNixConfig = (import ./flake-nix-config.nix { inherit lib; }).read (inputs.self or null);
                 homeManagerPackage = home-manager.packages.${system}.home-manager or null;
               })
               # Roots the current AND every kept generation OUTSIDE the home. home-manager's
