@@ -463,6 +463,64 @@ let
           mbrPartitionType = "0x0c";
           mbrBootableFlag = true;
         };
+    # ── bootMountOnDemand: the aarch64 FIRMWARE and ESP partitions are
+    # mounted normally by default. On demand (noauto + automount), a
+    # `switch-to-configuration` stops the automount and leaves it stopped, and
+    # a bootloader install in that window writes into the plain directory
+    # under the mountpoint instead of onto the partition, so the machine
+    # keeps booting the old kernel ──
+    boot-mount-aarch64-default-is-plain =
+      let
+        parts = (buildFor "aarch64-linux" { }).disko.devices.disk.main.content.partitions;
+        onDemandOpts = [
+          "noauto"
+          "x-systemd.automount"
+          "x-systemd.idle-timeout=1min"
+        ];
+        plain = p: !(lib.any (o: lib.elem o p.content.mountOptions) onDemandOpts);
+      in
+      plain parts.FIRMWARE && plain parts.ESP;
+    boot-mount-aarch64-on-demand-opt-in =
+      let
+        parts =
+          (buildFor "aarch64-linux" { bootMountOnDemand = true; }).disko.devices.disk.main.content.partitions;
+        onDemandOpts = [
+          "noauto"
+          "x-systemd.automount"
+          "x-systemd.idle-timeout=1min"
+        ];
+        onDemand = p: lib.all (o: lib.elem o p.content.mountOptions) onDemandOpts;
+      in
+      onDemand parts.FIRMWARE && onDemand parts.ESP;
+    # the ESP keeps its permissions either way
+    boot-mount-aarch64-esp-keeps-umask =
+      lib.all
+        (
+          v:
+          lib.elem "umask=0077"
+            (buildFor "aarch64-linux" { bootMountOnDemand = v; })
+            .disko.devices.disk.main.content.partitions.ESP.content.mountOptions
+        )
+        [
+          true
+          false
+        ];
+    # x86_64 never had on-demand mounts; the argument must not change it
+    boot-mount-x86-unaffected =
+      lib.all
+        (
+          v:
+          (buildFor "x86_64-linux" { bootMountOnDemand = v; })
+          .disko.devices.disk.main.content.partitions.ESP.content.mountOptions == [ "umask=0077" ]
+        )
+        [
+          true
+          false
+        ];
+    boot-mount-on-demand-non-bool-throws = buildForThrows "aarch64-linux" {
+      bootMountOnDemand = "yes";
+    } (r: r.disko.devices.disk.main.content);
+
     legacy-boot-off-by-default-x86 =
       let
         partitions = (buildFor "x86_64-linux" { }).disko.devices.disk.main.content.partitions;

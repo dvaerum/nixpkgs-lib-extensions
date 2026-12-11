@@ -73,8 +73,8 @@
       the standard EFI System Partition marker), formatted `vfat`,
       mounted at `/boot` -- what a normal UEFI firmware boots from.
     - `aarch64-linux`: TWO 2 GiB `vfat` partitions, both mounted
-      ON DEMAND (`noauto` + `x-systemd.automount`, not kept mounted at
-      all times): a `FIRMWARE` partition (GPT type code `0700`,
+      normally (see `bootMountOnDemand` for the on-demand alternative): a
+      `FIRMWARE` partition (GPT type code `0700`,
       "Microsoft basic data" -- used here because that is the generic
       FAT marker a Raspberry-Pi-style bootrom scans for, not because it
       is Windows-specific), mounted at `/boot/firmware`, plus a second,
@@ -316,6 +316,20 @@
     : predefined layout for the two supported platforms). Throws with more
     : than one disk.
 
+    bootMountOnDemand
+    : `aarch64-linux` only (accepted and ignored on `x86_64-linux`, which
+    : always mounts its ESP normally). `false` (default) mounts `FIRMWARE`
+    : and `ESP` like any other filesystem. `true` mounts them ON DEMAND
+    : (`noauto` + `x-systemd.automount` + a one-minute idle timeout), so
+    : the FAT partitions are almost never mounted and a power cut cannot
+    : leave a dirty one. The cost: a `switch-to-configuration` stops the
+    : automount units and leaves them stopped until the next boot, and a
+    : bootloader install in that window writes into the plain directory
+    : under the mountpoint instead of onto the partition. The machine
+    : then keeps booting the old kernel, and an auto-upgrade policy that
+    : reboots for a kernel change reboots it again, forever. Must be a
+    : `boolean`. Default `false`.
+
     legacyBoot
     : One argument, valid on both `aarch64-linux` and `x86_64-linux`, but
     : NOT one mechanism: on `aarch64-linux` it registers the `FIRMWARE`
@@ -371,6 +385,7 @@
       listOfUsernames,
       defineBootPartitions ? null,
       legacyBoot ? false,
+      bootMountOnDemand ? false,
       extraDatasets ? { },
       usingDiskoZfs ? null,
     }:
@@ -508,6 +523,21 @@
           throw "declareZfsRootDisk: `legacyBoot = true` is only meaningful for the aarch64-linux and x86_64-linux default layouts -- `${pkgs.stdenv.hostPlatform.system}` has no predefined boot partition(s) for it to extend."
         else
           legacyBoot;
+
+      # Only the aarch64-linux layout has on-demand boot mounts to turn on;
+      # x86_64-linux always mounts its ESP normally, so there the argument is
+      # accepted and ignored rather than thrown on (a shared host config can
+      # set it for every platform).
+      checkedBootMountOnDemand =
+        if !(lib.isBool bootMountOnDemand) then
+          throw "The argument `bootMountOnDemand` must be a `boolean`, but is a value of type `${builtins.typeOf bootMountOnDemand}`"
+        else
+          bootMountOnDemand;
+      onDemandBootMountOptions = lib.optionals checkedBootMountOnDemand [
+        "noauto"
+        "x-systemd.automount"
+        "x-systemd.idle-timeout=1min"
+      ];
 
       # See `extraDatasets` in the Arguments section above for the shape and
       # merge semantics; this just type-checks it.
@@ -842,12 +872,7 @@
                         type = "filesystem";
                         format = "vfat";
                         mountpoint = bootMountpoint number "/firmware";
-                        mountOptions = [
-                          "noatime"
-                          "noauto"
-                          "x-systemd.automount"
-                          "x-systemd.idle-timeout=1min"
-                        ];
+                        mountOptions = [ "noatime" ] ++ onDemandBootMountOptions;
                       };
                     }
                     # disko's own native hybrid-MBR mechanism (sgdisk's `-h`
@@ -881,13 +906,7 @@
                         type = "filesystem";
                         format = "vfat";
                         mountpoint = bootMountpoint number "";
-                        mountOptions = [
-                          "noatime"
-                          "noauto"
-                          "x-systemd.automount"
-                          "x-systemd.idle-timeout=1min"
-                          "umask=0077"
-                        ];
+                        mountOptions = [ "noatime" ] ++ onDemandBootMountOptions ++ [ "umask=0077" ];
                       };
                     };
                   }
