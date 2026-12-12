@@ -29,6 +29,7 @@ let
     filterUsers
     loginFlakeRefSources
     loginContextForUser
+    checkLoginContextMode
     homeModulesFromLoginContext
     wrapModuleWithOverrides
     ;
@@ -47,6 +48,7 @@ in
       homeModules ? [ ],
       loginFlakeRef ? null,
       loginReactivate ? "never",
+      loginContextMode ? "scoped",
       systemAutoUpgrade ? true,
       systemAutoUpgradeFlakeRef ? null,
       systemAutoUpgradeAcceptFlakeConfig ? false,
@@ -166,7 +168,7 @@ in
       # (e.g. one user's configuration.nix importing a sibling's via
       # `rootPath + /users/<other>/configuration.nix`, exactly like
       # home.nix's `imports.nix` split). `pkgs`/`nixpkgs`/`overlays`
-      # still always stay the HOST's own -- see the home.nix comment
+      # of a NixOS system always stay the HOST's own -- see the home.nix comment
       # below for why -- a NixOS system has even less of a per-file
       # boundary to hang a different package set on than home-manager's
       # per-user submodules do.
@@ -242,12 +244,129 @@ in
           lib.warn "mkNixosSystem: host `${hostname}`: user(s) ${lib.concatStringsSep ", " systemUsersWithHome} have a home.nix, but no home-manager input (or none exposing a NixOS module) exists -- their SYSTEM-managed homes are NOT built. Add a home-manager input, or move them to loginHomes." false
         else
           systemUsersWithHome != [ ] && hmNixosModule != null;
+      # What a source's `nixpkgsLibExtensionsLoginContext` carries for a
+      # SYSTEM-managed home, per user. `scoped` applies the source's
+      # `homeModules`/`overlays` to that one user's home; `shared` applies
+      # neither and warns about what it dropped (see `sourceContextWarnings`).
+      hostLoginContextMode = checkLoginContextMode "host `${hostname}`" loginContextMode;
+      sourceOptionsFor =
+        u:
+        (discoveredTree.userSourceOptions or { }).${u} or {
+          loginContextMode = null;
+          warnDroppedContext = true;
+        };
+      modeFor =
+        u:
+        let
+          perSource = (sourceOptionsFor u).loginContextMode;
+        in
+        if perSource == null then hostLoginContextMode else perSource;
+
+      # Keys a system-managed home can NEVER apply (it shares the host's
+      # package set) and the keys that are read; anything else is unknown.
+      loginContextCoreKeys = [
+        "nixpkgs"
+        "system"
+        "homeManager"
+        "patches"
+        "allowedUnfreePackages"
+        "permittedInsecurePackages"
+        "nixpkgsConfig"
+      ];
+      loginContextReadKeys = [
+        "inputs"
+        "specialArgs"
+        "rootPath"
+        "inputContributions"
+        "homeModules"
+        "overlays"
+      ];
+
+      # Path-valued modules compare by path; an inline module cannot be
+      # told apart, so it never counts as already provided.
+      modulePathOf = m: if lib.isPath m || lib.isString m then toString m else null;
+      consumerModulePaths = lib.filter (p: p != null) (map modulePathOf (autoHomeModules ++ homeModules));
+      moduleProvided =
+        m:
+        let
+          p = modulePathOf m;
+        in
+        p != null && lib.elem p consumerModulePaths;
+      # Applied to the host's own pkgs as both final and prev, only the
+      # attribute NAMES are taken, so no package is evaluated.
+      overlayProvided =
+        o:
+        let
+          probe = builtins.tryEval (lib.all (n: pkgs ? ${n}) (lib.attrNames (o pkgs pkgs)));
+        in
+        probe.success && probe.value;
+
+      sourceContextWarnings =
+        u:
+        let
+          ctxOf = loginContextForUser (discoveredTree.userLoginContext or { }) u;
+          shared = modeFor u == "shared";
+          droppedKeys =
+            lib.optional (
+              shared && lib.filter (m: !(moduleProvided m)) (ctxOf.homeModules or [ ]) != [ ]
+            ) "homeModules"
+            ++ lib.optional (
+              shared && lib.filter (o: !(overlayProvided o)) (ctxOf.overlays or [ ]) != [ ]
+            ) "overlays";
+          coreKeys = lib.filter (k: ctxOf ? ${k}) loginContextCoreKeys;
+          unknownKeys = lib.subtractLists (loginContextCoreKeys ++ loginContextReadKeys) (
+            lib.attrNames ctxOf
+          );
+          list = lib.concatMapStringsSep ", " (k: "`${k}`");
+          portable = "Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\": export `homeModules.default`/`overlays.default` from the source flake, use `config.nixpkgsLibExtensions.channels.<variant>`, or give the module a `package` option), or set `loginContextMode = \"scoped\"` to apply them to this home only.";
+        in
+        lib.optional
+          (
+            ctxOf != null
+            && (sourceOptionsFor u).warnDroppedContext
+            && (droppedKeys ++ coreKeys ++ unknownKeys) != [ ]
+          )
+          (
+            "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose `nixpkgsLibExtensionsLoginContext` sets keys that are NOT applied to it:"
+            +
+              lib.optionalString (droppedKeys != [ ])
+                " ${list droppedKeys} (loginContextMode is \"shared\": the host's pkgs and modules are used as they are). ${portable}"
+            +
+              lib.optionalString (coreKeys != [ ])
+                " ${list coreKeys} (a system-managed home always uses the host's own nixpkgs; use `loginHomes` if it needs the source's)."
+            + lib.optionalString (
+              unknownKeys != [ ]
+            ) " ${list unknownKeys} (not a recognised loginContext key)."
+            + " Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper."
+          );
+
+      # The per-home additions of `scoped` mode: the source's own
+      # `homeModules`, and its `overlays` on a pkgs private to this home.
+      # `pkgs` here is the builder's package set (not the module
+      # argument), which is what keeps the `_module.args.pkgs` override
+      # from recursing; module-level `nixpkgs.overlays` would hit the whole
+      # host, so it is not used.
+      scopedSourceModules =
+        u:
+        let
+          ctxOf = loginContextForUser (discoveredTree.userLoginContext or { }) u;
+          overlays = if ctxOf == null then [ ] else ctxOf.overlays or [ ];
+        in
+        lib.optionals (ctxOf != null && modeFor u == "scoped") (
+          (ctxOf.homeModules or [ ])
+          ++ lib.optional (overlays != [ ]) {
+            _file = ./mk-system.nix;
+            _module.args.pkgs = lib.mkForce (pkgs.appendOverlays overlays);
+          }
+        );
+
       systemHomesModule = {
         _file = ../mk-nixos-system.nix;
         imports = lib.optional wantSystemHomes (
           { ... }:
           {
             imports = [ hmNixosModule ];
+            warnings = lib.seq hostLoginContextMode (lib.concatMap sourceContextWarnings systemUsersWithHome);
             home-manager = {
               # the system's package set, not a second nixpkgs eval;
               # both mkDefault: override in your own modules if needed
@@ -277,12 +396,14 @@ in
                 u:
                 let
                   # A system-managed home shares the SYSTEM's own
-                  # pkgs/nixpkgs/overlays by construction (useGlobalPkgs
-                  # above) -- a source's own core-shaping arguments cannot
-                  # apply here, so only `rootPath`/`specialArgs` and the
-                  # source's own auto-collected home modules are used. A
-                  # home that genuinely needs the source's own nixpkgs
-                  # must be login-managed instead (added to `loginHomes`).
+                  # pkgs/nixpkgs by construction (useGlobalPkgs above) -- a
+                  # source's own core-shaping arguments cannot apply here,
+                  # so only `rootPath`/`specialArgs`, the source's own
+                  # auto-collected home modules and, in `scoped` mode, its
+                  # `homeModules`/`overlays` (`scopedSourceModules`) are
+                  # used. A home that genuinely needs the source's own
+                  # nixpkgs must be login-managed instead (added to
+                  # `loginHomes`).
                   #
                   # `rootPath`/`inputs`/`specialArgs` cannot vary per user
                   # through home-manager's `extraSpecialArgs` (ONE shared
@@ -320,7 +441,8 @@ in
                       else
                         map (wrapModuleWithOverrides overrides) (resolveUser userTree hostname u).homeModules
                     )
-                    ++ (if overrides == null then [ ] else homeModulesFromLoginContext inputs sourceLoginContext);
+                    ++ (if overrides == null then [ ] else homeModulesFromLoginContext inputs sourceLoginContext)
+                    ++ scopedSourceModules u;
                 }
               );
             };

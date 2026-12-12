@@ -209,6 +209,7 @@ let
     "homeModules"
     "loginFlakeRef"
     "loginReactivate"
+    "loginContextMode"
     "homeAutoUpgrade"
     "homeAutoUpgradeFlakeRef"
     "homeAutoUpgradeAcceptFlakeConfig"

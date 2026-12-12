@@ -1301,6 +1301,7 @@ buildNixosConfigurations ::
     every mechanism")
   - `loginFlakeRef`
   - `loginReactivate`
+  - `loginContextMode`
   - `homeAutoUpgrade` (keep standalone homes current on a timer; see
     `homeManagerAutoUpgradeModule`. Ignored by this builder, which
     produces no STANDALONE homes; applies through
@@ -2056,7 +2057,8 @@ mkNixosSystem :: Attribute -> NixosSystem
   
   - `null` (default): nothing extra -- `rootPath` alone.
   - a LIST: `rootPath`'s tree PLUS every entry, each either a bare
-    flake ref/path or `{ source; allowNixosConfig ? false; }`.
+    flake ref/path or `{ source; allowNixosConfig ? false;
+    loginContextMode ? null; warnDroppedContext ? true; }`.
   - anything else (a bare ref, or the same wrapper): REPLACES
     `rootPath` outright -- the pre-existing single-source form,
     unchanged in that respect.
@@ -2082,16 +2084,29 @@ mkNixosSystem :: Attribute -> NixosSystem
   cross-flake-homes section for a worked example, and this argument's
   own `rootPath` entry above). Standalone homes get the source's full
   context (its own `pkgs`/`lib`/`home-manager` too, and any core
-  argument the context carries, e.g. `overlays`); a system-managed
-  home (this builder) always keeps the HOST's own `pkgs`/`nixpkgs`/
-  `overlays` -- only `rootPath`, `specialArgs` and the home modules
-  exported by the source's `inputs` (except inputs whose name the
-  host's own `inputs` also has) apply, and never for a
-  `configuration.nix` -- a home genuinely needing the source's own
-  nixpkgs must be login-managed instead (`loginHomes`). A
-  source's own builder-level `overlays`/`homeModules` are not part
-  of its context: see docs/getting-started.md, "Writing a home.nix
-  that works in every mechanism".
+  argument the context carries, e.g. `overlays`), plus its
+  `homeModules` (listed before the call's own). A system-managed
+  home (this builder) always keeps the HOST's own `nixpkgs` and
+  never gets the source's core arguments (`nixpkgs`, `system`,
+  `patches`, `nixpkgsConfig`, ...; a home needing them must be
+  login-managed, via `loginHomes`); `rootPath`, `specialArgs` and
+  the home modules exported by the source's `inputs` (except inputs
+  whose name the host's own `inputs` also has) apply, and never for
+  a `configuration.nix`. The source's `homeModules` and `overlays`
+  follow `loginContextMode`: in `"scoped"` (default) they apply to
+  the homes of that source's users only -- the overlays on a
+  package set private to each such home, the host's own `pkgs`
+  untouched; in `"shared"` they are dropped, with a warning naming
+  what was dropped. A source that set `overlays` in its context
+  therefore now has them applied per home. The mode is a host
+  argument (see `loginContextMode`) and a per-source key of the
+  wrapper (`{ source; loginContextMode = "shared"; }`, which wins);
+  `warnDroppedContext = false` in the wrapper silences the warnings
+  for that source (also for core and unknown keys). The warning stays
+  quiet for a path-valued module the host already collects and for an
+  overlay whose attribute names the host's `pkgs` already has. An
+  unknown key in the wrapper throws. See docs/getting-started.md,
+  "Writing a home.nix that works in every mechanism".
   
   As the login-bootstrap target: on first login it runs
   `home-manager switch` against that flake's matching
@@ -2128,6 +2143,14 @@ mkNixosSystem :: Attribute -> NixosSystem
   `nixos-rebuild switch` looks the same to this check, `inputs.self`
   getting a new store path either way), or `"every-login"`
   (unconditional). Irrelevant without `loginHomes` users.
+
+- **loginContextMode**
+  What a `loginFlakeRef` source's `nixpkgsLibExtensionsLoginContext`
+  `homeModules`/`overlays` do for its SYSTEM-managed homes: `"scoped"`
+  (default) applies them to that source's users' homes only,
+  `"shared"` applies nothing and warns about what was dropped. The
+  per-source `loginContextMode` in the `loginFlakeRef` wrapper wins
+  over this. Any other value throws. See `loginFlakeRef`.
 
 - **systemAutoUpgrade**
   Whether the host gets `systemAutoUpgradeModule` -- nixpkgs'

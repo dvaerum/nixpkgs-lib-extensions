@@ -115,6 +115,7 @@ in
     :   every mechanism")
     : - `loginFlakeRef`
     : - `loginReactivate`
+    : - `loginContextMode`
     : - `homeAutoUpgrade` (keep standalone homes current on a timer; see
     :   `homeManagerAutoUpgradeModule`. Ignored by this builder, which
     :   produces no STANDALONE homes; applies through

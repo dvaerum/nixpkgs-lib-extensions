@@ -283,24 +283,59 @@ let
   # home-manager home), so trust never gates it.
   normalizeSource =
     value:
-    # A wrapper `{ source; allowNixosConfig; }` is told apart from a real
+    # A wrapper `{ source; allowNixosConfig; ... }` is told apart from a real
     # flake-input attrset by the `source` key -- the same "detect by
     # shape, not by type" convention this library already uses for the
     # home-manager input's capability detection. A real flake exporting
     # its own top-level `source` attribute would collide with this, but
     # no standard flake output uses that name.
     if lib.isAttrs value && value ? source then
-      {
-        source = value.source;
-        trusted = value.allowNixosConfig or false;
-        isRootPath = false;
-      }
+      let
+        unknown = lib.subtractLists wrapperKeys (lib.attrNames value);
+      in
+      # A real flake input always has an `outPath`; a typo'd wrapper key
+      # must not be silently ignored, but such a flake must not throw.
+      if unknown != [ ] && !(value ? outPath) then
+        throw "nixpkgs-lib-extensions: loginFlakeRef: unknown key(s) ${lib.concatStringsSep ", " unknown} in a `{ source; ... }` wrapper (typo?). Accepted: ${lib.concatStringsSep ", " wrapperKeys}."
+      else
+        {
+          source = value.source;
+          trusted = value.allowNixosConfig or false;
+          loginContextMode = value.loginContextMode or null;
+          warnDroppedContext = value.warnDroppedContext or true;
+          isRootPath = false;
+        }
     else
       {
         source = value;
         trusted = false;
+        loginContextMode = null;
+        warnDroppedContext = true;
         isRootPath = false;
       };
+
+  wrapperKeys = [
+    "source"
+    "allowNixosConfig"
+    "loginContextMode"
+    "warnDroppedContext"
+  ];
+
+  loginContextModes = [
+    "scoped"
+    "shared"
+  ];
+
+  # `null` (a per-source "not set") passes through; anything else must be
+  # a mode. `where` names the place in the message.
+  checkLoginContextMode =
+    where: mode:
+    if mode == null || lib.elem mode loginContextModes then
+      mode
+    else
+      throw "nixpkgs-lib-extensions: ${where}: loginContextMode must be one of ${
+        lib.concatMapStringsSep ", " (m: ''"${m}"'') loginContextModes
+      } -- got `${toString mode}`.";
 
   # `isRootPath = true` marks the ONE entry that is the consumer's own
   # identity, never a foreign source -- see `scanOne`'s use of it: a
@@ -390,6 +425,8 @@ let
         {
           source,
           trusted,
+          loginContextMode ? null,
+          warnDroppedContext ? true,
           isRootPath ? false,
         }:
         # A flake input (attrset) or a path both name a real tree. A bare
@@ -399,7 +436,7 @@ let
         if source == null || (lib.isString source && !(builtins.hasContext source)) then
           {
             discovered = { };
-            inherit trusted;
+            inherit trusted loginContextMode warnDroppedContext;
             usersDir = null;
             loginContext = null;
           }
@@ -415,7 +452,12 @@ let
             discovered = if usersDirProbe.success then self.discoverUserRegistry usersDirProbe.value else { };
           in
           {
-            inherit discovered trusted;
+            inherit
+              discovered
+              trusted
+              loginContextMode
+              warnDroppedContext
+              ;
             usersDir = if usersDirProbe.success then usersDirProbe.value else null;
             # `isRootPath`: never probed for a loginContext -- see
             # `loginFlakeRefSources`' own comment on that flag.
@@ -443,8 +485,23 @@ let
         userLoginContext = lib.foldl' (
           acc: s: acc // (lib.genAttrs (lib.attrNames s.discovered) (_: s.loginContext))
         ) { } scanned;
+        # Same fold for the per-source options of the `{ source; ... }`
+        # wrapper, which only matter for a source that has a loginContext.
+        userSourceOptions = lib.foldl' (
+          acc: s:
+          acc
+          // (lib.genAttrs (lib.attrNames s.discovered) (_: {
+            loginContextMode = checkLoginContextMode "loginFlakeRef source ${toString s.usersDir}" s.loginContextMode;
+            inherit (s) warnDroppedContext;
+          }))
+        ) { } scanned;
         result = {
-          inherit tree untrustedUsers userLoginContext;
+          inherit
+            tree
+            untrustedUsers
+            userLoginContext
+            userSourceOptions
+            ;
         };
         traceMsgs =
           if !traceDiscoveredUsers then
@@ -610,6 +667,7 @@ in
     discoverHostsForUser
     entryDirsFor
     loginContextForUser
+    checkLoginContextMode
     contextInputsAndRootPathFor
     homeModulesFromLoginContext
     wrapModuleWithOverrides

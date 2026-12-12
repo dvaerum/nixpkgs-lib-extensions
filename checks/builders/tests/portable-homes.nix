@@ -237,26 +237,24 @@ in
     (loginManagedHome exportingSource "uses-greeting").config.home.sessionVariables.PORTABLE_GREETING
     == "hello";
 
-  # -- system-managed: a loginContext's `overlays` are ignored --------------
+  # -- a loginContext's `overlays`/`homeModules` on system-managed homes ----
+  # (the full matrix is in login-context-scoped.nix)
 
-  portable-system-managed-loginContext-overlays-ignored =
+  portable-system-managed-loginContext-overlays-stay-off-the-host-pkgs =
     !(systemManaged {
       source = mkSource { context.overlays = [ privateOverlay ]; };
       users = [ "uses-private-overlay" ];
     }).pkgs
       ? unstable;
 
-  # A `homeModules` key in the loginContext is not read by either route.
-  portable-loginContext-homemodules-key-ignored =
+  portable-loginContext-homemodules-reach-both-mechanisms =
     let
       source = mkSource { context.homeModules = [ greetingModule ]; };
     in
-    !(builtins.tryEval (loginManagedHome source "uses-greeting").config.services.portableProbe.greeting)
-    .success
-    && !(builtins.tryEval
+    (loginManagedHome source "uses-greeting").config.services.portableProbe.greeting == "hello"
+    &&
       (systemManaged {
         inherit source;
         users = [ "uses-greeting" ];
-      }).config.home-manager.users.uses-greeting.services.portableProbe.greeting
-    ).success;
+      }).config.home-manager.users.uses-greeting.services.portableProbe.greeting == "hello";
 }

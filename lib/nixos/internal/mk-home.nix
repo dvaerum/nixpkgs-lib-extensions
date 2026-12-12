@@ -129,6 +129,8 @@ in
           extraSpecialArgs = mySpecialArguments;
           modules =
             autoHomeModules
+            # the source's own loginContext modules, then the call's
+            ++ (if sourceLoginContext == null then [ ] else sourceLoginContext.homeModules or [ ])
             ++ homeModules
             # every matched home.nix: the user's own, plus their
             # hosts/<hostname> override when this home is built for a host

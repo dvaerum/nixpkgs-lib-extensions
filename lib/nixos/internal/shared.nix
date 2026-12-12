@@ -43,6 +43,7 @@
     resolveUsers
     loginFlakeRefSources
     loginContextForUser
+    checkLoginContextMode
     contextInputsAndRootPathFor
     homeModulesFromLoginContext
     wrapModuleWithOverrides
