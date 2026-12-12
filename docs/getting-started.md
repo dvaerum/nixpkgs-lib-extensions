@@ -353,6 +353,9 @@ exports nothing simply builds with the consumer's own context -- the
 default described above -- which is fine as long as it needs nothing
 the consumer doesn't already have.
 
+The loginContext may also carry `homeModules` and `overlays`, which
+reach the source's users' homes as described below.
+
 **Standalone homes** (`mkHomeConfiguration`/`buildHomeConfigurations` --
 which is also how a **login-managed** home is built, so the same swap
 applies there) get the FULL swap: the context is built from the
@@ -364,19 +367,50 @@ are derived from the source's `inputs`. This is unconditional -- there
 is no way to export only `specialArgs`/paths while leaving a standalone
 consumer's own `pkgs` alone. Export this once you're fine with every
 standalone consumer of your tree building against your own
-nixpkgs/home-manager too. `homeModules`, `tags`, `group` and
-`homeAutoUpgrade*` are not read from a loginContext: they come from the
-consumer's own call.
+nixpkgs/home-manager too. A `homeModules` list in the loginContext is
+added to the home, before the consumer's own `homeModules`. `tags`,
+`group` and `homeAutoUpgrade*` are not read from a loginContext: they
+come from the consumer's own call.
 
 **System-managed homes and configuration.nix files** (built into a
 `mkNixosSystem` host -- the user is NOT in that host's `loginHomes`)
-always share the HOST's own `pkgs`/`nixpkgs`/`overlays` -- that sharing
-is the entire point of "system-managed", so a loginContext's own
-`nixpkgs`/`overlays`/`system`/`homeManager` are silently not used
-there. `rootPath` and `specialArgs` apply -- to a system-managed
-home.nix and to a trusted source's configuration.nix alike (e.g. one
-user's configuration.nix importing a sibling's the same way, via
-`rootPath`).
+always share the HOST's own `nixpkgs`, so a loginContext's own
+`nixpkgs`/`system`/`homeManager`/`patches`/`nixpkgsConfig`/
+`allowedUnfreePackages`/`permittedInsecurePackages` can never apply
+there (the build warns about them, see below). `rootPath` and
+`specialArgs` apply -- to a system-managed home.nix and to a trusted
+source's configuration.nix alike (e.g. one user's configuration.nix
+importing a sibling's the same way, via `rootPath`).
+
+The loginContext's `homeModules` and `overlays` apply to a
+system-managed home according to `loginContextMode`:
+
+- `"scoped"` (default): only to the homes of that source's users.
+  `homeModules` join the home's own module list; `overlays` are applied
+  on a package set private to that home (one extra nixpkgs evaluation
+  per such user, and none when the source has no `overlays`). The host's
+  `pkgs` and every other user's home are untouched. A path-valued
+  module the host also collects from its own inputs is deduplicated; an
+  INLINE module that both sides declare is not detected and fails with
+  the module system's "already declared" error -- see [Writing a
+  home.nix that works in every
+  mechanism](#writing-a-homenix-that-works-in-every-mechanism) for the
+  portable alternatives.
+- `"shared"`: nothing of them is applied, which is the cheapest (no
+  extra nixpkgs evaluation) and keeps the host's `pkgs` the single
+  source. The build warns, per user, naming the dropped keys -- except
+  for a path-valued module the host already collects, and an overlay
+  whose attribute names the host's `pkgs` already has.
+
+Set it host-wide with the `loginContextMode` builder argument (also in
+`_defaults`/`_groups`), or for one source in the wrapper form of
+`loginFlakeRef`, which wins:
+`loginFlakeRef = { source = inputs.home-manager-config; loginContextMode = "shared"; };`.
+`warnDroppedContext = false` in the same wrapper silences every warning
+about that source's loginContext (dropped `homeModules`/`overlays`, core
+keys, unknown keys). A source that already set `overlays` in its
+loginContext now has them applied per home in `"scoped"` mode; set
+`loginContextMode = "shared"` to keep the previous behaviour.
 
 The source's own auto-collected modules apply to its **home.nix**
 files only: the home modules exported by the inputs in its loginContext
@@ -422,7 +456,10 @@ flowchart TD
     D -->|no| C
     D -->|yes| E{"mkHomeConfiguration/buildHomeConfigurations<br/>(standalone or login-managed),<br/>or a mkNixosSystem host?"}
     E -->|standalone/login-managed| F["FULL swap: source's own<br/>pkgs / lib / home-manager /<br/>rootPath / specialArgs / modules"]
-    E -->|system-managed host| G["source's rootPath / specialArgs --<br/>plus home modules from its inputs<br/>(names the host also has excluded)<br/>for home.nix, NEVER for configuration.nix.<br/>pkgs / nixpkgs / overlays stay the HOST's own"]
+    E -->|system-managed host| G["source's rootPath / specialArgs --<br/>plus home modules from its inputs<br/>(names the host also has excluded)<br/>for home.nix, NEVER for configuration.nix.<br/>nixpkgs stays the HOST's own"]
+    G --> H{"loginContextMode"}
+    H -->|"scoped (default)"| I["source's homeModules + overlays<br/>for that source's users' homes only"]
+    H -->|shared| J["not applied -- warning<br/>names what was dropped"]
 ```
 
 ### Selecting which users apply to a host
@@ -868,7 +905,9 @@ One `users/<name>/home.nix` is evaluated by up to three builds (see
 
 The file may rely only on what **all** of them provide. The source's own
 builder call is the one place it is easy to hand a home something the
-other two never see, and the library does not warn when it is dropped.
+other two never see. Publishing `homeModules`/`overlays` in the
+loginContext closes that gap at the cost of one more thing to keep in
+sync; the portable alternatives below need no such copy.
 
 ### What reaches which build
 
@@ -880,16 +919,17 @@ must also list it in its [`nixpkgsLibExtensionsLoginContext`](#a-source-flakes-o
 | Argument in the source's call | Own standalone build | Consumer, login-managed | Consumer, system-managed |
 |---|---|---|---|
 | `inputs`, `rootPath`, `specialArgs` | yes | only via loginContext | only via loginContext (module arguments of the source's files) |
-| `overlays` | yes | only via loginContext | **never** -- the host's `pkgs` is used |
-| `nixpkgs`, `patches`, `homeManager` | yes | only via loginContext | **never** |
-| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | only via loginContext | **never** -- the host's own |
+| `overlays` | yes | only via loginContext | only via loginContext, on that home's own `pkgs` (`loginContextMode = "scoped"`, the default); dropped with a warning in `"shared"` |
+| `nixpkgs`, `patches`, `homeManager` | yes | only via loginContext | **never** (warns) |
+| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | only via loginContext | **never** -- the host's own (warns) |
 | `inputContributions` | yes | only via loginContext | only via loginContext, and only for collecting home modules from the source's inputs |
-| `homeModules` | yes | **never** (a loginContext key of this name is ignored too) | **never** (same) |
+| `homeModules` | yes | only via loginContext | only via loginContext (`"scoped"`); dropped with a warning in `"shared"` |
 | `tags`, `group`, `homeAutoUpgrade*` | yes | the consumer's own call decides | the consumer's own call decides |
 | `homeModules.default` / `overlays.default` **exported as flake outputs** | yes, when `self` is in `inputs` | yes (via loginContext `inputs`, which holds the source's `self`) | yes, when the consumer has the source as one of its flake `inputs` (see below) |
 
 What a system-managed home always gets, whatever the source does: the
-host's `pkgs` (home-manager's `useGlobalPkgs`), the host's
+host's `pkgs` (home-manager's `useGlobalPkgs`; in `"scoped"` mode a
+home whose source published `overlays` gets that set plus the overlays), the host's
 `nixpkgsLibExtensions.*` options -- including `channels`, backed by the
 HOST's `nixpkgs-*` inputs, overlays and unfree allow-list -- and the
 modules and overlays the host collected from its own inputs. If the
@@ -903,8 +943,10 @@ collected from a loginContext.
 
 ### How the failure shows up
 
-Nothing warns when an argument is dropped; the home just fails to
-evaluate, on the system-managed (or login-managed) build only:
+When an argument is dropped the home fails to evaluate, on the
+system-managed (or login-managed) build only. With `loginContextMode =
+"shared"` the build also warns, before the error, which loginContext keys
+were dropped for which user:
 
 ```
 error: The option `home-manager.users.alice.services.portableProbe' does not exist.
@@ -938,7 +980,9 @@ flowchart TD
 ```
 
 Never reach for the source's builder-level `overlays` or `homeModules`
-for something the home needs: those exist only in the source's own build.
+for something the home needs: those exist only in the source's own build,
+unless the source also lists them in its loginContext (which every consumer
+then has to apply).
 
 ### Example 1: a newer package set
 
