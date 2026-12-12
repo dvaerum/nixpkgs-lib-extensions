@@ -53,6 +53,9 @@ Highlights:
   each home activates by one of two mechanisms: with the system, or on
   first login for users listed in `loginHomes`. See
   [Two home mechanisms](docs/getting-started.md#two-home-mechanisms).
+  A `home.nix` shared between flakes must not depend on a source's own
+  builder arguments: see [Writing a home.nix that works in every
+  mechanism](docs/getting-started.md#writing-a-homenix-that-works-in-every-mechanism).
 - NixOS modules, overlays, home-manager modules and lib extensions
   exported by your flake inputs are wired in automatically. See
   [What your inputs contribute automatically](docs/getting-started.md#what-your-inputs-contribute-automatically).

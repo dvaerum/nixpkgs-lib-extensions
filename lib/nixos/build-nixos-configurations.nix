@@ -106,9 +106,13 @@ in
     : - `users` (which of the users/ tree apply to this host;
     :   omitted = all of them, `[ ]` = none)
     : - `loginHomes`
-    : - `homeModules` (applies to BOTH mechanisms: system-managed
-    :   homes here, and login-managed homes too when this same hosts
-    :   attrset goes through `buildConfigurations`)
+    : - `homeModules` (the CONSUMER's modules for BOTH mechanisms:
+    :   system-managed homes here, and login-managed homes too when
+    :   this same hosts attrset goes through `buildConfigurations`.
+    :   Not the same as a SOURCE flake's own builder-level
+    :   `homeModules`, which a consumer never receives -- see
+    :   docs/getting-started.md, "Writing a home.nix that works in
+    :   every mechanism")
     : - `loginFlakeRef`
     : - `loginReactivate`
     : - `homeAutoUpgrade` (keep standalone homes current on a timer; see

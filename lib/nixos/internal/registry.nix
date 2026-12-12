@@ -308,11 +308,11 @@ let
   # export `nixpkgsLibExtensionsLoginContext` (for OTHER consumers'
   # benefit, e.g. home-manager-config exporting it for a THIRD flake to
   # use), and probing it here would rebuild that flake's OWN users with
-  # a fresh, minimal core -- losing whatever `overlays`/
-  # `allowedUnfreePackages`/`nixpkgsConfig` the ACTUAL build call passed
-  # directly (a loginContext only ever carries `inputs`/`specialArgs`,
-  # never those), since a login-context-sourced ctx is built from
-  # scratch rather than sharing the one this build already has. Caught
+  # a fresh core -- losing whatever `overlays`/`allowedUnfreePackages`/
+  # `nixpkgsConfig` the ACTUAL build call passed directly (a loginContext
+  # normally carries only `inputs`/`specialArgs`), since a
+  # login-context-sourced ctx is built from scratch rather than sharing
+  # the one this build already has. Caught
   # deploying home-manager-config's own switch once it started exporting
   # this for OTHERS to consume.
   loginFlakeRefSources =

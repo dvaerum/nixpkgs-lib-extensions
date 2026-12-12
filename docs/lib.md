@@ -1292,9 +1292,13 @@ buildNixosConfigurations ::
   - `users` (which of the users/ tree apply to this host;
     omitted = all of them, `[ ]` = none)
   - `loginHomes`
-  - `homeModules` (applies to BOTH mechanisms: system-managed
-    homes here, and login-managed homes too when this same hosts
-    attrset goes through `buildConfigurations`)
+  - `homeModules` (the CONSUMER's modules for BOTH mechanisms:
+    system-managed homes here, and login-managed homes too when
+    this same hosts attrset goes through `buildConfigurations`.
+    Not the same as a SOURCE flake's own builder-level
+    `homeModules`, which a consumer never receives -- see
+    docs/getting-started.md, "Writing a home.nix that works in
+    every mechanism")
   - `loginFlakeRef`
   - `loginReactivate`
   - `homeAutoUpgrade` (keep standalone homes current on a timer; see
@@ -2077,11 +2081,17 @@ mkNixosSystem :: Attribute -> NixosSystem
   source relying on values only IT has (see docs/getting-started.md's
   cross-flake-homes section for a worked example, and this argument's
   own `rootPath` entry above). Standalone homes get the source's full
-  context (its own `pkgs`/`lib`/`home-manager` too); a system-managed
+  context (its own `pkgs`/`lib`/`home-manager` too, and any core
+  argument the context carries, e.g. `overlays`); a system-managed
   home (this builder) always keeps the HOST's own `pkgs`/`nixpkgs`/
-  `overlays` -- only `rootPath`, `specialArgs` and the source's own
-  auto-collected home modules apply -- a home genuinely needing the
-  source's own nixpkgs must be login-managed instead (`loginHomes`).
+  `overlays` -- only `rootPath`, `specialArgs` and the home modules
+  exported by the source's `inputs` (except inputs whose name the
+  host's own `inputs` also has) apply, and never for a
+  `configuration.nix` -- a home genuinely needing the source's own
+  nixpkgs must be login-managed instead (`loginHomes`). A
+  source's own builder-level `overlays`/`homeModules` are not part
+  of its context: see docs/getting-started.md, "Writing a home.nix
+  that works in every mechanism".
   
   As the login-bootstrap target: on first login it runs
   `home-manager switch` against that flake's matching
@@ -2214,7 +2224,10 @@ mkNixosSystem :: Attribute -> NixosSystem
   those auto-collected from `inputs`). The same argument is read by
   `mkHomeConfiguration`/`buildHomeConfigurations` for the
   login-managed homes, so under `buildConfigurations` (which shares
-  one hosts attrset) it applies to both kinds. Default `[ ]`.
+  one hosts attrset) it applies to both kinds. It is the CONSUMER's
+  argument: a `loginFlakeRef` source's own `homeModules` are not
+  carried (the source exports `homeModules.default` instead).
+  Default `[ ]`.
 
 - **tags**
   List of string tags, seeding the `nixpkgsLibExtensions.tags` option
