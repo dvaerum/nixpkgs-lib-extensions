@@ -184,8 +184,9 @@ in
     }).config.users.groups
       ? recover-port-8080;
 
-  rsa-builder-owned-names-are-not-recovered =
-    (vars (host { loginFlakeRef = baseSource; }) "ben").RECOVER_INPUTS == "consumer's";
+  # `inputs` is not recovered (reserved); the splice supplies the source's.
+  rsa-inputs-is-the-sources-not-recovered =
+    (vars (host { loginFlakeRef = baseSource; }) "ben").RECOVER_INPUTS == "source's";
 
   # -- clean fallbacks -------------------------------------------------------
 
@@ -305,7 +306,7 @@ in
       h = host { loginFlakeRef = flake tree { ben = handRolled; }; };
     in
     (vars h "ben").RECOVER_DOMAIN == "hand-rolled.example"
-    && (vars h "ben").RECOVER_INPUTS == "consumer's";
+    && (vars h "ben").RECOVER_INPUTS == "source's";
 
   # -- another system --------------------------------------------------------
 

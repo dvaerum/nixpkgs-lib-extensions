@@ -492,6 +492,28 @@ let
   # `null` for the consumer's own tree and for path/string sources.
   sourceRootForUser = userSourceRoot: username: userSourceRoot.${username} or null;
 
+  # The `inputs` a source's own files see: its own `inputs` plus its own
+  # outputs as `self` (a flake's `inputs` does not list it), so the
+  # consumer's `inputs.self` never leaks into them. `null` for a source
+  # without a flake value or without usable `inputs`: the consumer's stay.
+  sourceInputsOf =
+    sourceRoot:
+    if sourceRoot != null && lib.isAttrs (sourceRoot.inputs or null) then
+      sourceRoot.inputs // { self = sourceRoot; }
+    else
+      null;
+
+  # The module arguments spliced into a source user's own files (home.nix,
+  # configuration.nix and everything they import by path): its `rootPath`
+  # and `inputs`. Empty for the consumer's own tree and path/string sources.
+  sourceFileArgs =
+    sourceRoot:
+    let
+      sourceInputs = sourceInputsOf sourceRoot;
+    in
+    lib.optionalAttrs (sourceRoot != null) { rootPath = sourceRoot; }
+    // lib.optionalAttrs (sourceInputs != null) { inputs = sourceInputs; };
+
   # The per-source wrapper options of `username`'s source (the defaults for
   # a user of the consumer's own tree).
   sourceOptionsForUser =
@@ -504,7 +526,7 @@ let
 
   # Resolves the `inputs`/`rootPath` a `users/<u>/_defaults.nix`
   # function-form file's context should see: the discovering source's OWN
-  # `rootPath` (its flake value); otherwise the caller's own fallback. Same
+  # `rootPath` and `inputs` (its flake value); otherwise the caller's own fallback. Same
   # bug class as home.nix/configuration.nix (mk-system.nix's
   # `sourceOverridesFor`): a `_defaults.nix` that uses `rootPath` (e.g.
   # `homeModules = [ (rootPath + /shared/x.nix) ];`) needs the SOURCE's own
@@ -516,8 +538,9 @@ let
     in
     {
       inputs = fallbackInputs;
-      rootPath = if sourceRoot == null then fallbackRootPath else sourceRoot;
-    };
+      rootPath = fallbackRootPath;
+    }
+    // sourceFileArgs sourceRoot;
 
   # The auto-collected home-manager modules of ONE discovery origin, or
   # `null` when the origin has no inputs to collect from (the consumer's own
@@ -540,15 +563,13 @@ let
   sourceHomeModules =
     sourceRoot: inputContributions:
     let
-      sourceInputs = if sourceRoot != null then sourceRoot.inputs or null else null;
+      sourceInputs = sourceInputsOf sourceRoot;
     in
     if sourceInputs == null then
       null
     else
       (collectFromInputs {
-        inputs = sourceInputs // {
-          self = sourceRoot;
-        };
+        inputs = sourceInputs;
         inherit inputContributions;
         baseLib = lib;
       }).collected.homeModules;
@@ -777,6 +798,7 @@ in
     entryDirsFor
     sourceRootForUser
     sourceOptionsForUser
+    sourceFileArgs
     checkLoginContextMode
     contextInputsAndRootPathFor
     sourceHomeModules

@@ -257,8 +257,10 @@ in
     : and/or a list entry) throws -- ambiguous, pick one source per user.
     :
     : What a flake source brings to its users is automatic: its own tree
-    : as `rootPath` (for `home.nix`, `configuration.nix` and
-    : `_defaults.nix`), its `specialArgs` recovered from its own built
+    : as `rootPath` and its own `inputs` (plus `self`, its flake value)
+    : as the `inputs` module argument (for `home.nix`, `configuration.nix`
+    : and `_defaults.nix`; the consumer's own users and the host's
+    : modules keep the consumer's `inputs`), its `specialArgs` recovered from its own built
     : `homeConfigurations`, the home modules of its own `inputs`, and its
     : `homeModules.default`/`overlays.default` outputs (overlays on a
     : per-home `pkgs`, per `loginContextMode`). Each home gets the input

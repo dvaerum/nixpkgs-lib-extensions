@@ -30,6 +30,8 @@ let
     loginFlakeRefSources
     sourceRootForUser
     sourceOptionsForUser
+    sourceFileArgs
+    contextInputsAndRootPathFor
     checkLoginContextMode
     sourceHomeModules
     sourceOwnOverlays
@@ -136,16 +138,13 @@ in
             isNormalUser = false;
           }
         else
-          accountKindFor (userTree.${username} or null) {
-            inherit
-              inputs
-              hostname
-              lib
-              username
-              ;
-            extLib = self;
-            rootPath = mySpecialArguments.rootPath;
-          };
+          accountKindFor (userTree.${username} or null) (
+            contextInputsAndRootPathFor discoveredTree username inputs mySpecialArguments.rootPath
+            // {
+              inherit hostname lib username;
+              extLib = self;
+            }
+          );
 
       systemUsers = lib.filter (u: (accountKindForUser u).isSystemUser) hostUsers;
       normalUsers = lib.filter (u: (accountKindForUser u).isNormalUser) hostUsers;
@@ -172,7 +171,7 @@ in
       # (e.g. one user's configuration.nix importing a sibling's via
       # `rootPath + /users/<other>/configuration.nix`, exactly like
       # home.nix's `imports.nix` split). Every such source gets its own
-      # `rootPath` and its recovered `specialArgs`. `pkgs`/`nixpkgs`/
+      # `rootPath`, its `inputs` and its recovered `specialArgs`. `pkgs`/`nixpkgs`/
       # `overlays` of a NixOS system always stay the HOST's own -- see the
       # home.nix comment below for why -- a NixOS system has even less of a
       # per-file boundary to hang a different package set on than
@@ -199,9 +198,7 @@ in
         if sourceRootPath == null then
           null
         else
-          {
-            rootPath = sourceRootPath;
-          }
+          sourceFileArgs sourceRootPath
           // lib.optionalAttrs (recoveredFor.${u} != null) recoveredFor.${u}.args;
 
       # Every matched user directory may ship a configuration.nix

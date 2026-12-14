@@ -219,10 +219,11 @@ A function form receives builder context (`inputs`, `rootPath`,
 this library's extended one) for the cases a constant can't cover. When
 this user's tree came from another flake (a `loginFlakeRef` source --
 see [Where the tree is read from](#where-the-tree-is-read-from)),
-`rootPath` here is that source's own, exactly like its
+`rootPath` and `inputs` here are that source's own, exactly like its
 `home.nix`/`configuration.nix` -- so a `_defaults.nix` doing `(rootPath
 + /shared/x.nix)` resolves against the source's tree, not the
-consumer's. Beyond `system` it may set `homeModules`, `specialArgs`,
+consumer's -- in every evaluation of the file, including the host's
+account-kind detection (`isSystemUser`/`isNormalUser`). Beyond `system` it may set `homeModules`, `specialArgs`,
 `tags`, `homeAutoUpgrade`/`homeAutoUpgradeFlakeRef`, and the per-user
 nixpkgs knobs (`overlays`, `nixpkgsConfig`, `allowedUnfreePackages`,
 `permittedInsecurePackages`) -- see `mkNixosSystem`'s own reference
@@ -322,18 +323,24 @@ the flake value:
 | What the source's files need | Where it comes from | Details |
 |---|---|---|
 | `rootPath` | the source's own tree, per user (`home.nix`, `configuration.nix`, `_defaults.nix` and whatever they import by path) | below |
+| `inputs` (module argument) | the source's own `inputs` plus its own flake value as `self`, per user, like `rootPath` | below |
 | `specialArgs` | recovered from the source's `homeConfigurations` | [A source's own specialArgs](#a-sources-own-specialargs) |
 | home modules of its inputs | the source's own `inputs`, never the consumer's | [Which input modules a home gets](#which-input-modules-a-home-gets) |
 | its own `homeModules.default`, `overlays.default` | flake outputs, applied to that source's users only | [A source's own outputs](#a-sources-own-outputs) |
 
-`rootPath` is the source's `outPath`. A source given as a plain path or a
-string does not say where its own tree starts: it keeps the consumer's
-`rootPath`. This holds for every build mechanism below.
+`rootPath` is the source's `outPath`; `inputs.self` is the source's flake
+value, never the consumer's. Both are spliced into the files of the
+source's users only: a system-managed `home.nix` and what it imports by
+path, a trusted `configuration.nix`, a `_defaults.nix` function file and a
+consumer-built standalone home. The consumer's own users' files and the
+host's modules keep the consumer's `inputs`. A source given as a plain path
+or a string does not say where its own tree starts, and a flake value
+without usable `inputs` has none to give: both keep the consumer's
+`rootPath` and `inputs`. This holds for every build mechanism below.
 
 What it does **not** bring: `pkgs`, `nixpkgs`, `lib` and `home-manager`
 stay those of whoever builds the home -- the host for a system-managed
-home, the consumer's call for a consumer-built standalone one -- and
-`inputs` as a module argument of the source's files is the consumer's.
+home, the consumer's call for a consumer-built standalone one.
 A home that genuinely needs the nixpkgs revision of the source's own
 inputs must be login-managed: add it to the host's `loginHomes`, and
 `home-manager switch --flake <loginFlakeRef>#<user>` then activates the
@@ -388,11 +395,11 @@ flowchart TD
     A(["a user discovered in a loginFlakeRef source"]) --> B{"flake value,<br/>or path/string source?"}
     B -->|"path / string"| C["consumer's context unchanged"]
     B -->|"flake value"| D{"which build?"}
-    D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath, recovered specialArgs,<br/>input modules of ITS inputs (home.nix only),<br/>its homeModules.default"]
+    D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath and inputs, recovered<br/>specialArgs, input modules of ITS inputs (home.nix only),<br/>its homeModules.default"]
     E --> H{"loginContextMode"}
     H -->|"scoped (default)"| I["its overlays.default on a private<br/>pkgs for that source's users"]
     H -->|shared| J["overlay not applied,<br/>warning"]
-    D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, specialArgs, modules, overlay"]
+    D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, inputs, specialArgs,<br/>modules, overlay"]
     D -->|"login-managed<br/>(loginHomes)"| G["the source's own homeConfigurations<br/>output, built by the source"]
 ```
 
@@ -1036,7 +1043,7 @@ lists what is automatic.
 
 | Argument in the source's call | Own standalone build (also login-managed) | Consumer-built standalone | Consumer, system-managed |
 |---|---|---|---|
-| `inputs` | yes | **never** (the consumer's `inputs`) | **never** (the consumer's `inputs`) |
+| `inputs` | yes | the source's own `inputs` plus `self`, as a module argument of its files | the same |
 | `specialArgs` | yes | recovered from the source's own built home | the same (module arguments of the source's files) |
 | `rootPath` | yes | the source's own tree | the same, per user |
 | `overlays` | yes | **never** | **never** |

@@ -16,6 +16,8 @@ let
     loginFlakeRefSources
     sourceRootForUser
     sourceOptionsForUser
+    sourceFileArgs
+    contextInputsAndRootPathFor
     sourceHomeModules
     sourceOwnOverlays
     consumerCollectsOverlaysOf
@@ -103,14 +105,14 @@ in
         if fromSource == null then ctx.autoHomeModules else fromSource;
 
       # The context stays the consumer's, so a flake source's own files get
-      # their `rootPath` (and recovered specialArgs) spliced in directly.
+      # their `rootPath`, `inputs` (and recovered specialArgs) spliced in directly.
       registryHomeModules =
         let
           modules = (resolveUser userTree hostname username).homeModules;
         in
         if sourceRoot != null then
           map (wrapModuleWithOverrides (
-            { rootPath = sourceRoot; } // lib.optionalAttrs (recovered != null) recovered.args
+            sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
           )) modules
         else
           modules;
@@ -127,16 +129,14 @@ in
             isNormalUser = false;
           }
         else
-          accountKindFor (userTree.${u} or null) {
-            inherit
-              inputs
-              hostname
-              lib
-              ;
-            username = u;
-            extLib = self;
-            rootPath = mySpecialArguments.rootPath;
-          };
+          accountKindFor (userTree.${u} or null) (
+            contextInputsAndRootPathFor registryResult u inputs mySpecialArguments.rootPath
+            // {
+              inherit hostname lib;
+              username = u;
+              extLib = self;
+            }
+          );
       systemUsers = lib.filter (u: (accountKindForUser u).isSystemUser) hostUsers;
       normalUsers = lib.filter (u: (accountKindForUser u).isNormalUser) hostUsers;
 
