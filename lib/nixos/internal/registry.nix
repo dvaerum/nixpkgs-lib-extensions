@@ -342,8 +342,9 @@ let
       } -- got `${toString mode}`.";
 
   # `isRootPath = true` marks the ONE entry that is the consumer's own
-  # identity, never a foreign source: it has no `sourceRoot` (its own files
-  # already see the consumer's `rootPath`).
+  # identity, never a foreign source: it is not probed for the retired
+  # `nixpkgsLibExtensionsLoginContext` output and has no `sourceRoot`
+  # (its own files already see the consumer's `rootPath`).
   loginFlakeRefSources =
     loginFlakeRef: rootPath:
     if loginFlakeRef == null then
@@ -384,6 +385,18 @@ let
       traceDiscoveredUsers,
     }:
     let
+      # The retired `nixpkgsLibExtensionsLoginContext` output is only
+      # DETECTED (attribute presence, contents never forced), to warn that it
+      # is no longer read. `lib.isAttrs source` first: a bare path/string
+      # source cannot carry attributes, and `?` on one throws. tryEval: an
+      # oddly shaped source must not break a caller not using this.
+      publishesRetiredOutput =
+        source:
+        let
+          probe = builtins.tryEval (lib.isAttrs source && source ? nixpkgsLibExtensionsLoginContext);
+        in
+        probe.success && probe.value;
+
       scanOne =
         {
           source,
@@ -407,6 +420,7 @@ let
               inputContributions
               ;
             usersDir = null;
+            retiredOutput = false;
             sourceRoot = null;
           }
         else
@@ -429,6 +443,7 @@ let
               inputContributions
               ;
             usersDir = if usersDirProbe.success then usersDirProbe.value else null;
+            retiredOutput = !isRootPath && publishesRetiredOutput source;
             # The flake value itself, as `inputs.self` is for the consumer: a
             # bare `outPath` string would make `rootPath + /x` copy `/x`
             # into the store. A path or string source does not say it is
@@ -464,7 +479,7 @@ let
           acc
           // (lib.genAttrs (lib.attrNames s.discovered) (_: {
             loginContextMode = checkLoginContextMode "loginFlakeRef source ${toString s.usersDir}" s.loginContextMode;
-            inherit (s) warnDroppedContext inputContributions;
+            inherit (s) warnDroppedContext inputContributions retiredOutput;
           }))
         ) { } scanned;
         result = {
@@ -522,6 +537,7 @@ let
       loginContextMode = null;
       warnDroppedContext = true;
       inputContributions = { };
+      retiredOutput = false;
     };
 
   # Resolves the `inputs`/`rootPath` a `users/<u>/_defaults.nix`
@@ -907,6 +923,13 @@ let
       if dropped == [ ] then "(none)" else lib.concatMapStringsSep ", " (d: "`${d}`") dropped
     } were dropped, plain data was kept. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
+  # The one warning for a source that still exports the retired
+  # `nixpkgsLibExtensionsLoginContext` output. A static table: the output's
+  # contents are never evaluated.
+  retiredOutputWarningMessage =
+    { where, sourceRoot }:
+    "nixpkgs-lib-extensions: ${where}: loginFlakeRef source `${toString sourceRoot.outPath}` still exports `nixpkgsLibExtensionsLoginContext`, which is no longer read. Automatic replacements: `rootPath` (the source's own tree), `inputs` (its modules and overlays, and as a module argument of its files: the source's own `inputs` plus `self`), `specialArgs` (recovered from its `homeConfigurations`), `homeModules`/`overlays` (its `homeModules.default`/`overlays.default` outputs), `inputContributions` (a key of the `{ source; ... }` wrapper). No replacement: the core keys `nixpkgs`, `system`, `homeManager`, `patches`, `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` and `overlays` for a standalone home built by the consumer. See docs/getting-started.md, \"What a source flake brings\". Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
+
   # Splices `overrides` (a source's `rootPath` and recovered
   # `specialArgs`) into a module VALUE and every module it transitively
   # `imports` by PATH -- needed because a real home.nix is rarely one
@@ -990,6 +1013,7 @@ in
     recoverRecorded
     recordedUse
     recoveryWarningMessage
+    retiredOutputWarningMessage
     wrapModuleWithOverrides
     ;
 }

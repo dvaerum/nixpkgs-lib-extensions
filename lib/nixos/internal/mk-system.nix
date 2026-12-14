@@ -32,6 +32,7 @@ let
     sourceOptionsForUser
     sourceFileArgs
     contextInputsAndRootPathFor
+    retiredOutputWarningMessage
     checkLoginContextMode
     sourceHomeModules
     sourceScopedOverlays
@@ -440,6 +441,29 @@ in
             lib.concatMapStringsSep ", " (k: "`${k}`") keys
           }, which a system-managed home cannot apply: the host owns its package set, nixpkgs configuration and architecture, and unfree permission is the host owner's decision to give (docs/getting-started.md, \"Unfree packages: the host decides\"). Set them on the host instead (builder arguments of the same name); a standalone home built from this file still applies them. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
 
+      # One warning per source and host: the source still exports the output
+      # this library no longer reads. Anchored on the first user of the
+      # source on this host.
+      retiredOutputWarnings =
+        u:
+        let
+          key = x: toString (sourceRootFor x).outPath;
+          sameSource = lib.filter (
+            x: sourceRootFor x != null && (sourceOptionsFor x).retiredOutput && key x == key u
+          ) hostUsers;
+        in
+        lib.optional
+          (
+            sourceRootFor u != null
+            && (sourceOptionsFor u).retiredOutput
+            && lib.head sameSource == u
+            && (sourceOptionsFor u).warnDroppedContext
+          )
+          (retiredOutputWarningMessage {
+            where = "host `${hostname}`";
+            sourceRoot = sourceRootFor u;
+          });
+
       # The per-home addition of `scoped` mode: the source's own
       # `overlays.default`, on a pkgs private to this home.
       # `pkgs` here is the builder's package set (not the module
@@ -721,8 +745,10 @@ in
               # does the same) is a foreign definition -- a module's plain
               # or mkDefault definition alike.
               warnings =
-                lib.optional (options.nixpkgs.hostPlatform.highestPrio < builderDefaultPriority)
-                  "mkNixosSystem: host `${hostname}`: a module sets `nixpkgs.hostPlatform`, which is IGNORED: the builder passes an externally built package set (`nixpkgs.pkgs`), whose platform comes from the builder's `system` argument. Set that argument instead."
+                lib.concatMap retiredOutputWarnings hostUsers
+                ++
+                  lib.optional (options.nixpkgs.hostPlatform.highestPrio < builderDefaultPriority)
+                    "mkNixosSystem: host `${hostname}`: a module sets `nixpkgs.hostPlatform`, which is IGNORED: the builder passes an externally built package set (`nixpkgs.pkgs`), whose platform comes from the builder's `system` argument. Set that argument instead."
                 ++
                   lib.optional (options.nixpkgs.buildPlatform.highestPrio < (lib.mkOptionDefault null).priority)
                     "mkNixosSystem: host `${hostname}`: a module sets `nixpkgs.buildPlatform`, which is IGNORED: the builder passes an externally built package set (`nixpkgs.pkgs`), and nixpkgs derives both platforms from it. Cross-compile by giving the builder a `nixpkgs`/`system` combination that builds the package set you mean.";

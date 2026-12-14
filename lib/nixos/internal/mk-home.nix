@@ -24,6 +24,7 @@ let
     recoverRecorded
     recordedUse
     recoveryWarningMessage
+    retiredOutputWarningMessage
     wrapModuleWithOverrides
     ;
   inherit (import ./user-defaults.nix { inherit lib self; }) accountKindFor;
@@ -162,16 +163,24 @@ in
       systemUsers = lib.filter (u: (accountKindForUser u).isSystemUser) hostUsers;
       normalUsers = lib.filter (u: (accountKindForUser u).isNormalUser) hostUsers;
 
-      # Same warning as the system-managed path (mk-system.nix): the
-      # recovered specialArgs cross systems.
-      warningText =
-        lib.optionalString (recovered != null && recovered.differs && sourceOptions.warnDroppedContext)
+      # Same warnings as the system-managed path (mk-system.nix): the
+      # recovered specialArgs cross systems, or the source still exports the
+      # retired `nixpkgsLibExtensionsLoginContext`.
+      warningText = lib.concatStringsSep "\n" (
+        lib.optional (recovered != null && recovered.differs && sourceOptions.warnDroppedContext)
           (recoveryWarningMessage {
             where = "home `${username}`";
             inherit sourceRoot;
             inherit (recovered) sourceSystem dropped;
             inherit system;
-          });
+          })
+        ++
+          lib.optional (sourceRoot != null && sourceOptions.retiredOutput && sourceOptions.warnDroppedContext)
+            (retiredOutputWarningMessage {
+              where = "home `${username}`";
+              inherit sourceRoot;
+            })
+      );
     in
     lib.warnIf (warningText != "") warningText (
       if home-manager == null then

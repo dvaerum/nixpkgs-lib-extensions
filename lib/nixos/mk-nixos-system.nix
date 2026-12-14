@@ -278,7 +278,9 @@ in
     : (silences the warnings about that source) and `inputContributions`
     : (narrows what the source's inputs and own outputs contribute; the
     : same schema as the builder argument). An unknown wrapper key throws.
-    : See docs/getting-started.md, "What a source flake brings".
+    : A source that still exports `nixpkgsLibExtensionsLoginContext` has
+    : it ignored, with one warning. See docs/getting-started.md, "What a
+    : source flake brings".
     :
     : As the login-bootstrap target: on first login it runs
     : `home-manager switch` against that flake's matching

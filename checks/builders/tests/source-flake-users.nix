@@ -82,6 +82,18 @@ let
   # regression fixture.
   plainSource = fixturesDir + "/tree-per";
 
+  # A rootPath that exports the retired `nixpkgsLibExtensionsLoginContext`:
+  # the consumer's own tree is never probed for it (no warning, no effect).
+  selfExportingRootPath = {
+    outPath = toString exampleDir;
+    nixpkgsLibExtensionsLoginContext = {
+      inherit inputs;
+      specialArgs = {
+        selfExportMarker = "should-not-apply-to-self";
+      };
+    };
+  };
+
   systemManagedProbe = mkProbeSystem {
     inherit inputs system;
     hostname = "source-flake-system";
@@ -111,7 +123,7 @@ in
 {
   # -- 1: regression -----------------------------------------------------
   # A `loginFlakeRef` source without a flake value (a plain path) is
-  # unaffected: no source root, and the OLD code
+  # unaffected: no source root, no retired-output flag, and the OLD code
   # path (mkContext core args / no per-user override) runs exactly as before.
   path-source-has-no-source-root =
     let
@@ -121,7 +133,7 @@ in
         traceDiscoveredUsers = false;
       };
     in
-    r.userSourceRoot.per == null;
+    r.userSourceRoot.per == null && !r.userSourceOptions.per.retiredOutput;
 
   path-source-home-builds-unaffected =
     (mkProbeSystem {
@@ -297,6 +309,42 @@ in
       loginHomes = [ ];
       loginFlakeRef = [ fakeSource ]; # list form: untrusted unless wrapped
     }).config.home-manager.users.dennis.home.sessionVariables.SOURCE_SPECIALARG_MARKER == "from-source";
+
+  # -- 13: a self-exporting rootPath is never probed -------------------------
+
+  self-exporting-rootpath-keeps-shared-core-overlays =
+    (myLib.mkHomeConfiguration {
+      inherit inputs system;
+      rootPath = selfExportingRootPath;
+      username = "alice";
+      overlays = [ (final: prev: { selfRootPathOverlayMarker = "present"; }) ];
+    }).pkgs.selfRootPathOverlayMarker or null == "present";
+
+  self-exporting-rootpath-shares-core-with-plain-rootpath =
+    let
+      withExport = myLib.mkHomeConfiguration {
+        inherit inputs system;
+        rootPath = selfExportingRootPath;
+        username = "alice";
+      };
+      plain = myLib.mkHomeConfiguration {
+        inherit inputs system;
+        rootPath = exampleDir;
+        username = "alice";
+      };
+    in
+    withExport.pkgs.hello.outPath == plain.pkgs.hello.outPath;
+
+  # the retired-output probe skips the consumer's own tree
+  self-exporting-rootpath-is-not-flagged =
+    let
+      r = sharedInternal.resolveUsers {
+        sources = sharedInternal.loginFlakeRefSources null selfExportingRootPath;
+        label = "t";
+        traceDiscoveredUsers = false;
+      };
+    in
+    r.userSourceOptions != { } && lib.all (o: !o.retiredOutput) (lib.attrValues r.userSourceOptions);
 
   # -- 12: laziness ---------------------------------------------------------
 

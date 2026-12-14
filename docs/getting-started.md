@@ -426,7 +426,7 @@ Per-source keys of the wrapper `{ source; ... }` form of `loginFlakeRef`
 |---|---|---|
 | `allowNixosConfig` | `false` | import the source's `configuration.nix` files ([above](#where-the-tree-is-read-from)) |
 | `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the overlays of the source's inputs and its own `overlays.default` apply to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when there is nothing to apply). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
-| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, and the cross-system specialArgs warning |
+| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, the cross-system specialArgs warning and the retired-output warning below |
 | `inputContributions` | `{ }` | narrows what the source's inputs and its own outputs (`self`) contribute: [Selecting what an input contributes](#selecting-what-an-input-contributes) |
 
 ```nix
@@ -511,6 +511,32 @@ extLib.buildNixosConfigurations {
 
 The source's own builder call keeps its own `allowedUnfreePackages` for
 the homes it builds itself.
+
+#### Migrating a source that publishes `nixpkgsLibExtensionsLoginContext`
+
+The output `nixpkgsLibExtensionsLoginContext` is **no longer read**.
+A source that still exports it gets one evaluation warning per source and
+host (`warnDroppedContext = false` silences it); the output has no effect.
+Every key it carried:
+
+| Old key | Now |
+|---|---|
+| `rootPath` | automatic: the source's own tree. A different tree cannot be chosen any more |
+| `inputs` (the home modules collected from them, and the module argument of its files) | automatic: the source's own `inputs` plus its own outputs as `self` |
+| `specialArgs` | automatic: recovered from the source's `homeConfigurations`, [with its limits](#a-sources-own-specialargs). Values that exist only in the output cannot be chosen any more |
+| `homeModules` | automatic when the source's homes are built by this library's builder (the builder's `homeModules` argument is recorded, [below](#what-the-sources-own-builder-call-gives)); otherwise export one as `homeModules.default` |
+| `overlays` | automatic the same way (the builder's `overlays` argument); otherwise export one as `overlays.default`. The overlays of the source's inputs (for example `inputs.celler.overlays.default`) are now applied automatically; composing them into `overlays.default` by hand is no longer needed |
+| `inputContributions` | the `inputContributions` key of the source's wrapper (selects among the source's inputs and `self`) |
+| `nixpkgs`, `system`, `homeManager`, `patches`, `permittedInsecurePackages`, `nixpkgsConfig` | dropped: a system-managed home always shared the host's; a consumer-built standalone home uses the consumer's call arguments; a login-managed home is the source's own build |
+| `allowedUnfreePackages` | dropped, and **not carried to the host**: the host lists the unfree names itself ([Unfree packages: the host decides](#unfree-packages-the-host-decides)) |
+| a `pkgs.unstable`-style overlay for a newer package set | `config.nixpkgsLibExtensions.channels.<variant>`, backed by a `nixpkgs-<variant>` input of the consumer |
+| `overlays` as a full swap of a consumer-built standalone home | dropped: the consumer's call arguments apply; the source's `overlays.default` is added on top |
+
+Consumer-built standalone homes of a source that published a context used
+to be built from the source's `nixpkgs`, `home-manager`, overlays and
+`homeModules` alone. They now use the consumer's own. The home modules of
+the source's inputs, `inputs`, `rootPath` and `specialArgs` are the same
+as before.
 
 ### A source's own specialArgs
 
