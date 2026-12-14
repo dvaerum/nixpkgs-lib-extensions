@@ -493,6 +493,19 @@ let
     "modulesPath"
   ];
 
+  # Exposed as DATA so a test can pin the TEXT (a throw's message is not
+  # readable in-language). `hostname` is `null` for a host-less home
+  # (`homeConfigurations."<user>"`), where there is no host to name.
+  reservedSpecialArgsMessage =
+    hostname: shadowed:
+    let
+      hostWording = if hostname == null then "a host-less home" else "host `${hostname}`";
+      ownEntry = if hostname == null then "a host's own entry" else "host `${hostname}`'s own entry";
+    in
+    ''
+      nixpkgs-lib-extensions: ${hostWording}: specialArgs may not redefine the reserved name(s) ${lib.concatStringsSep ", " shadowed}. `inputs`, `rootPath`, `extLib` and `builderPkgs` are builder-owned -- derived from the builder's own arguments, so overriding them here changes what MODULES see without changing what the builder did. `hostname`, `tags`, `group`, `users`, `inputPkgs`, `channels` and `username` are reserved because modules read them through the `nixpkgsLibExtensions.*` options (and `config.networking.hostName` / the `username` module argument) -- a specialArg of the same name would hand modules a value those options do not hold. `pkgs`, `lib`, `config`, `options` and `modulesPath` belong to the module system itself. Set the corresponding builder argument instead -- it goes wherever `system`/`patches` do: a direct `mkNixosSystem`/`mkHomeConfiguration` call, or in a hosts attrset's `_defaults`, a `_groups` entry, or ${ownEntry} -- or pick a different specialArg name.
+    '';
+
   mkContext =
     givenCore:
     {
@@ -565,12 +578,7 @@ let
       reserved = lib.genAttrs reservedSpecialArgNames (_: null);
       shadowed = lib.attrNames (lib.intersectAttrs reserved specialArgs);
       shadowCheck =
-        if shadowed == [ ] then
-          null
-        else
-          throw ''
-            nixpkgs-lib-extensions: host `${hostname}`: specialArgs may not redefine the reserved name(s) ${lib.concatStringsSep ", " shadowed}. `inputs`, `rootPath`, `extLib` and `builderPkgs` are builder-owned -- derived from the builder's own arguments, so overriding them here changes what MODULES see without changing what the builder did. `hostname`, `tags`, `group`, `users`, `inputPkgs`, `channels` and `username` are reserved because modules read them through the `nixpkgsLibExtensions.*` options (and `config.networking.hostName` / the `username` module argument) -- a specialArg of the same name would hand modules a value those options do not hold. `pkgs`, `lib`, `config`, `options` and `modulesPath` belong to the module system itself. Set the corresponding builder argument instead -- it goes wherever `system`/`patches` do: a direct `mkNixosSystem`/`mkHomeConfiguration` call, or in a hosts attrset's `_defaults`, a `_groups` entry, or host `${hostname}`'s own entry -- or pick a different specialArg name.
-          '';
+        if shadowed == [ ] then null else throw (reservedSpecialArgsMessage hostname shadowed);
 
       # `specialArgs` already carries any per-host `extra.specialArgs`,
       # merged by planHosts before the builder ever sees it.
@@ -600,5 +608,6 @@ in
     mkContext
     optionBackedReserved
     reservedSpecialArgNames
+    reservedSpecialArgsMessage
     ;
 }

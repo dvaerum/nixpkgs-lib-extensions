@@ -57,6 +57,7 @@
     mkContextCore
     mkContext
     reservedSpecialArgNames
+    reservedSpecialArgsMessage
     ;
   inherit (import ./mk-system.nix { inherit lib self; }) mkSystem;
   inherit (import ./mk-home.nix { inherit lib self; }) mkHome;
