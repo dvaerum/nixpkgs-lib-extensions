@@ -41,6 +41,7 @@ let
     recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
+    spliceArgs
     ;
   inherit (import ./context.nix { inherit lib self; }) reservedSpecialArgNames;
   inherit (import ./priorities.nix { inherit lib; }) builderDefaultPriority mkBuilderDefault;
@@ -260,7 +261,7 @@ in
         if shadowed != [ ] then
           throw "nixpkgs-lib-extensions: host `${hostname}`: users/${u}/_defaults.nix `specialArgs` may not redefine the reserved name(s) ${lib.concatStringsSep ", " shadowed} -- they are builder-owned or module-system names (see the `specialArgs` entry of mkNixosSystem)."
         else
-          (if base == null then { } else base) // userSpecialArgs;
+          spliceArgs (if base == null then { } else base) userSpecialArgs;
 
       # Every matched user directory may ship a configuration.nix
       # (e.g. creating the user's account and groups); all of them are

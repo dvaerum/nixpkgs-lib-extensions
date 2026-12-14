@@ -1,0 +1,3 @@
+{
+  specialArgs.rootPath = "/not-allowed";
+}

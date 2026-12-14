@@ -930,6 +930,12 @@ let
     { where, sourceRoot }:
     "nixpkgs-lib-extensions: ${where}: loginFlakeRef source `${toString sourceRoot.outPath}` still exports `nixpkgsLibExtensionsLoginContext`, which is no longer read. Automatic replacements: `rootPath` (the source's own tree), `inputs` (its modules and overlays, and as a module argument of its files: the source's own `inputs` plus `self`), `specialArgs` (recovered from its `homeConfigurations`), `homeModules`/`overlays` (its `homeModules.default`/`overlays.default` outputs), `inputContributions` (a key of the `{ source; ... }` wrapper). No replacement: the core keys `nixpkgs`, `system`, `homeManager`, `patches`, `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` and `overlays` for a standalone home built by the consumer. See docs/getting-started.md, \"What a source flake brings\". Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
 
+  # What is spliced into a source user's files: the source's `rootPath`/`inputs`
+  # and recovered specialArgs, then the user's own `_defaults.nix` `specialArgs`
+  # (their layers alone, not the builder call's) on top. The one precedence
+  # rule, shared by the system-managed and the standalone path.
+  spliceArgs = sourceArgs: userSpecialArgs: sourceArgs // userSpecialArgs;
+
   # Splices `overrides` (a source's `rootPath` and recovered
   # `specialArgs`) into a module VALUE and every module it transitively
   # `imports` by PATH -- needed because a real home.nix is rarely one
@@ -1039,5 +1045,6 @@ in
     recoveryWarningMessage
     retiredOutputWarningMessage
     wrapModuleWithOverrides
+    spliceArgs
     ;
 }

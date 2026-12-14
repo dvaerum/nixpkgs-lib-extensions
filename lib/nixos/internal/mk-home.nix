@@ -26,6 +26,7 @@ let
     recoveryWarningMessage
     retiredOutputWarningMessage
     wrapModuleWithOverrides
+    spliceArgs
     ;
   inherit (import ./user-defaults.nix { inherit lib self; }) accountKindFor;
 in
@@ -38,6 +39,8 @@ in
       system,
       username,
       homeModules ? [ ],
+      # the user's own `_defaults.nix` `specialArgs` layers (hosts-args.nix)
+      userSpecialArgs ? { },
       tags ? [ ],
       group ? null,
       ...
@@ -118,12 +121,20 @@ in
         in
         if fromSource == null then ctx.autoHomeModules else fromSource;
 
+      # Spliced into the source's files (the user's `specialArgs` over the recovered ones).
+      fileArgs = spliceArgs (
+        {
+          inherit username;
+        }
+        // lib.optionalAttrs (sourceRoot != null) (
+          sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
+        )
+      ) userSpecialArgs;
+
       # The source's recorded modules, spliced like its other files.
       recordedHomeModules =
         if recordedNow.homeModules then
-          map (wrapModuleWithOverrides (
-            sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
-          )) recorded.homeModules
+          map (wrapModuleWithOverrides fileArgs) recorded.homeModules
         else
           [ ];
 
@@ -133,14 +144,7 @@ in
         let
           modules = (resolveUser userTree hostname username).homeModules;
         in
-        map (wrapModuleWithOverrides (
-          {
-            inherit username;
-          }
-          // lib.optionalAttrs (sourceRoot != null) (
-            sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
-          )
-        )) modules;
+        map (wrapModuleWithOverrides fileArgs) modules;
 
       # Same resolution mk-system.nix uses for the `nixpkgsLibExtensions.*`
       # options -- see its own comment on why this is builder-time only

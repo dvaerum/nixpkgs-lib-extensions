@@ -114,6 +114,12 @@ let
         lib.optional use.overlays "overlays" ++ lib.optional use.homeModules "homeModules"
       );
 
+  # The `specialArgs` of a user's own layers alone, without the builder
+  # call's: mkHome splices them over a source's recovered ones.
+  userLayerSpecialArgs =
+    fnName: contextFor: baseDir: hostname:
+    (userOverridesFor fnName contextFor baseDir hostname { }).specialArgs or { };
+
   # A user's overrides only need a core OF THEIR OWN when they touch a
   # CORE argument (coreArgNames) -- otherwise the shared core already in
   # hand is correct and reused, so most users cost nothing extra. Never
@@ -668,6 +674,7 @@ let
           checked
           // overrides
           // {
+            userSpecialArgs = userLayerSpecialArgs fnName contextFor (tree.${username} or null) hostname;
             inherit username hostname;
             usersTree = resolved;
           }
@@ -816,6 +823,7 @@ let
                 // {
                   username = u;
                   hostname = null;
+                  userSpecialArgs = userLayerSpecialArgs fnName contextFor (tree.${u} or null) null;
                   usersTree = registry;
                 }
               );
@@ -877,6 +885,7 @@ let
                     // {
                       username = u;
                       inherit hostname;
+                      userSpecialArgs = userLayerSpecialArgs fnName contextFor (hostTree.${u} or null) hostname;
                       usersTree = registry;
                     }
                   );
