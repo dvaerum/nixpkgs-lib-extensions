@@ -76,6 +76,7 @@ let
   svars = hs: u: hs.${u}.config.home.sessionVariables;
   evaluates = v: (builtins.tryEval (builtins.deepSeq v true)).success;
   is = want: got: if got == want then true else "expected `${want}`, got `${got}`";
+  firstFailure = checks: lib.findFirst (c: c != true) true checks;
   pick = v: names: lib.concatStringsSep "|" (map (n: v.${n} or "absent") names);
 
   optionalKeys = [
@@ -190,4 +191,32 @@ in
 
   dma-standalone-required-arg-missing-still-fails =
     !(evaluates (svars (standalone { users = [ "dr" ]; }) "dr"));
+
+  # -- the documented limit: a name delivered only through `_module.args` ----------
+  # (home-manager's `pkgs`) cannot be told apart from an absent one while the
+  # module's `imports` are collected (reading `_module.args` then is an
+  # infinite recursion, for the module system itself too), so a DEFAULTED
+  # `pkgs` takes its default; declared without a default it is supplied.
+
+  dma-defaulted-module-args-only-name-takes-its-default = firstFailure [
+    (is "default" (vars (host { users = [ "dm" ]; }) "dm").DMA_PKGS)
+    (is "default"
+      (vars (host {
+        users = [ "sm" ];
+        loginFlakeRef = source;
+      }) "sm").DMA_PKGS
+    )
+    (is "default" (svars (standalone { users = [ "dm" ]; }) "dm").DMA_PKGS)
+  ];
+
+  dma-required-module-args-only-name-is-supplied = firstFailure [
+    (is "supplied" (vars (host { users = [ "dn" ]; }) "dn").DMA_PKGS)
+    (is "supplied"
+      (vars (host {
+        users = [ "sn" ];
+        loginFlakeRef = source;
+      }) "sn").DMA_PKGS
+    )
+    (is "supplied" (svars (standalone { users = [ "dn" ]; }) "dn").DMA_PKGS)
+  ];
 }
