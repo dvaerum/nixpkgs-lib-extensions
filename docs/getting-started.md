@@ -225,9 +225,33 @@ see [Where the tree is read from](#where-the-tree-is-read-from)),
 consumer's -- in every evaluation of the file, including the host's
 account-kind detection (`isSystemUser`/`isNormalUser`).
 
+The values come from three layers, lowest first: the arguments the
+builder was **called** with (what the source or the `_defaults` of the
+hosts attrset passed), then the base `users/<u>/_defaults.nix`, then
+`users/<u>/hosts/<h>/_defaults.nix`. At every layer a **bare key replaces**
+what the layers below hold and `extra.<key>` **adds** to it (lists
+concatenate, attrsets merge). Both files accept `extra`; it takes the list
+and attrset keys (`homeModules`, `overlays`, `specialArgs`, `tags`,
+`nixpkgsConfig`, `allowedUnfreePackages`, `permittedInsecurePackages`) and
+rejects the scalar ones (`system`, `homeAutoUpgrade`,
+`homeAutoUpgradeFlakeRef`, `isSystemUser`, `isNormalUser`), which are set bare.
+A bare key in the host-layer file also drops the base file's `extra` for
+that key, since it replaces everything below it.
+
+**A bare `homeModules`/`overlays` in a source user's base `_defaults.nix`
+replaces that source's builder-level list for that user; use
+`extra.<key>` to add.**
+
+```nix
+# example-home-config/users/ana/_defaults.nix -- ADD to what the source's
+# own buildHomeConfigurations call passed, instead of replacing it
+{
+  extra.homeModules = [ ./ana-extras.nix ];
+}
+```
+
 What each key does depends on who builds the home. The file is read the
-same way everywhere (the base file, then the `hosts/<h>` file with its
-`extra` slot: a bare key replaces, `extra.<key>` adds):
+same way everywhere:
 
 | Key | Standalone home (consumer-built) | System-managed home (host) |
 |---|---|---|
@@ -242,6 +266,12 @@ When the source built that user's home with this library's builder, the
 `overlays` and `homeModules` it was built with -- this file's included -- are
 [recorded](#what-the-sources-own-builder-call-gives) and applied instead, so
 the host does not apply the file's two keys a second time.
+
+On a host the builder's call is not known per user, so a bare key there
+adds as well as `extra` does, on top of what [the source
+brings](#what-a-source-flake-brings) -- unless the source's home was built by
+this library's builder, in which case the record already holds the call and
+the file merged as above.
 
 A user with no `_defaults.nix` costs nothing. On a host the file is read
 only for users on that host, and its `homeModules`, `overlays` and
@@ -261,7 +291,7 @@ first, the user's last.
 On a host that takes `ana` from `example-home-config`, only `ana`'s home
 gets `ana-extras.nix` and `pkgs.ana-tool`; the source's other users and the
 host's own `pkgs` do not. See `mkNixosSystem`'s own reference entry
-for the complete list of keys and the two files' merge rule.
+for the complete list of keys and the merge rule.
 
 A host-less home's `system` resolves in order: its own file, else the
 fleet's `_defaults.system`, else building it throws rather than

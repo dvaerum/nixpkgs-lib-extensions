@@ -2209,9 +2209,15 @@ mkNixosSystem :: Attribute -> NixosSystem
   host-only argument (`system` on a DECLARED host is physical
   reality, not a user's to override -- a user file's `system`
   disagreeing with `<user>@<host>`'s own host throws, naming both).
-  The two files layer like `_defaults` and a host entry do: a bare
-  key in the `hosts/<h>` file REPLACES the base file's value,
-  `extra.<key>` ADDS to it (lists concatenate, attrsets merge). A
+  The layers are the builder call's arguments, then the base file,
+  then the `hosts/<h>` file; at each, a bare key REPLACES what is
+  below and `extra.<key>` ADDS to it (lists concatenate, attrsets
+  merge) -- so a bare `homeModules`/`overlays` in a source user's base
+  file replaces the source's builder-level list for that user, and
+  `extra` adds. `extra` takes the list and attrset keys, not the scalar
+  ones (`system`, `homeAutoUpgrade`, `homeAutoUpgradeFlakeRef`,
+  `isSystemUser`, `isNormalUser`). On a host there is no per-user call,
+  so `extra` adds to the source's recorded or exported values. A
   user touching no core argument (`system`, `overlays`,
   `nixpkgsConfig`, `allowedUnfreePackages`,
   `permittedInsecurePackages`) costs nothing extra -- they share

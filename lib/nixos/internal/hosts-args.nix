@@ -660,7 +660,7 @@ let
               inherit username hostname lib;
             };
           overrides = withoutRecordedKeys { inherit resolved username hostname; } (
-            userOverridesFor fnName contextFor (tree.${username} or null) hostname
+            userOverridesFor fnName contextFor (tree.${username} or null) hostname checked
           );
           userCore = coreForOverrides core checked overrides;
         in
@@ -790,7 +790,7 @@ let
                 resolved = registry;
                 username = u;
                 hostname = null;
-              } (userOverridesFor fnName contextFor (tree.${u} or null) null);
+              } (userOverridesFor fnName contextFor (tree.${u} or null) null defaultsArgs);
               effectiveSystem = hostlessSystemOrThrow fnName u defaultsSystem systemsInPlay overrides;
               finalArgs = defaultsArgs // overrides // { system = effectiveSystem; };
               # `lib.seq effectiveSystem` is load-bearing, not decoration:
@@ -861,7 +861,7 @@ let
                     resolved = registry;
                     username = u;
                     inherit hostname;
-                  } (userOverridesFor fnName contextFor (hostTree.${u} or null) hostname);
+                  } (userOverridesFor fnName contextFor (hostTree.${u} or null) hostname p.args);
                   # The host's OWN `system` wins any contest with the
                   # user's file -- checked here, not merely assumed by
                   # merge order, so the two disagreeing throws instead of

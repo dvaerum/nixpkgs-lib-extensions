@@ -14,6 +14,12 @@
 # `extra.<key>` adds). This file has no dependency on hosts-args.nix, to
 # avoid an import cycle.
 #
+# Layers, lowest first: the arguments the builder was CALLED with, the base
+# file, the `hosts/<h>` file. At each, a bare key REPLACES what is below and
+# `extra.<key>` ADDS to it (`combine`: lists concatenate, attrsets merge);
+# `extra` takes no scalar key (`scalarKeys`). `addExtra`/`layerUserOverrides`
+# are the one implementation every caller shares.
+#
 # `isSystemUser`/`isNormalUser` (below) are a SEPARATE consumer of the base
 # file, read by mk-system.nix and mk-home.nix for the user's NixOS ACCOUNT
 # kind: unlike the home-shaping arguments above, this pair decides the
@@ -108,18 +114,43 @@ let
   # assert on the MESSAGE, not just "it threw". `allowed` is one of the
   # two lists above; `isHostLayer` only changes the `extra` rejection
   # wording for the base-file case.
+  # Keys a base-file `extra` may NOT carry: `extra` ADDS (lists concatenate,
+  # attrsets merge), which a single value cannot do -- set those bare.
+  scalarKeys = [
+    "system"
+    "homeAutoUpgrade"
+    "homeAutoUpgradeFlakeRef"
+    "isSystemUser"
+    "isNormalUser"
+  ];
+
+  # `isHostLayer` only changes how `extra` is checked: the host layer takes it
+  # as it always did; the BASE file's `extra` (adds to the builder call's
+  # value) must name settable, non-scalar keys.
   userDefaultsProblems =
     allowed: isHostLayer: path: overrides:
     let
       bad = lib.filter (k: !(lib.elem k allowed)) (lib.attrNames overrides);
+      unknown =
+        k:
+        "${toString path}: \`${k}\` is not settable from a user's _defaults.nix (typo, or a host/fleet concern?). Accepted: ${lib.concatStringsSep ", " allowed}.";
+      inExtra =
+        k:
+        if lib.elem k scalarKeys then
+          "${toString path}: \`extra.${k}\` adds to a list or attrset, but \`${k}\` is a scalar -- set it directly (a bare key) instead."
+        else if !(lib.elem k allowed) then
+          "${toString path}: \`extra.${k}\` is not settable from a user's _defaults.nix (typo, or a host/fleet concern?). Accepted: ${
+            lib.concatStringsSep ", " (lib.filter (x: !(lib.elem x scalarKeys)) allowed)
+          }."
+        else
+          null;
+      extraProblems =
+        if isHostLayer || !(overrides ? extra) || !(lib.isAttrs overrides.extra) then
+          [ ]
+        else
+          lib.filter (m: m != null) (map inExtra (lib.attrNames overrides.extra));
     in
-    map (
-      k:
-      if k == "extra" && !isHostLayer then
-        "${toString path}: \`extra\` is the per-host layering slot, never a default -- the base _defaults.nix holds the values a hosts/<h>/_defaults.nix's \`extra\` adds to."
-      else
-        "${toString path}: \`${k}\` is not settable from a user's _defaults.nix (typo, or a host/fleet concern?). Accepted: ${lib.concatStringsSep ", " allowed}."
-    ) bad;
+    map unknown (lib.filter (k: k != "extra") bad) ++ extraProblems;
 
   validateUserDefaults =
     allowed: isHostLayer: path: overrides:
@@ -221,31 +252,58 @@ let
       }
     ) merged (lib.attrNames extra);
 
-  # The per-user override attrset, fully resolved: the base file (if any)
-  # then the `hosts/<h>` override file (if any) layered on top with the
-  # SAME semantics as above -- a bare key REPLACES, `extra.<key>` ADDS.
-  # `hostname == null` (a host-less home) reads only the base file: there
-  # is no override directory to layer, by construction.
+  # `extra.<key>` ADDS to `current.<key>` -- or to the builder call's
+  # `callArgs.<key>` while no layer has set the key yet -- by `combine`;
+  # a key nothing holds yet just takes the added value.
+  addExtra =
+    fnName: where: callArgs: current: extra:
+    lib.foldl' (
+      acc: k:
+      acc
+      // {
+        ${k} =
+          if acc ? ${k} then
+            combine fnName where k acc.${k} extra.${k}
+          else if callArgs ? ${k} then
+            combine fnName where k callArgs.${k} extra.${k}
+          else
+            extra.${k};
+      }
+    ) current (lib.attrNames extra);
+
+  # The per-user override attrset, fully resolved, over the arguments the
+  # builder was CALLED with (`callArgs`; `{ }` where there is no per-user
+  # call, as on a host): the base file (if any), then the `hosts/<h>` file (if
+  # any) on top. At every layer a bare key REPLACES what the layers below hold
+  # (a host-layer bare key therefore drops the base file's `extra` for that
+  # key, and the call's value) and `extra.<key>` ADDS to it. `hostname ==
+  # null` (a host-less home) reads only the base file: there is no override
+  # directory to layer, by construction.
   userOverridesFor =
-    fnName: contextFor: baseDir: hostname:
-    layerUserOverrides fnName contextFor baseDir hostname (
+    fnName: contextFor: baseDir: hostname: callArgs:
+    layerUserOverrides fnName contextFor baseDir hostname callArgs (
       readUserDefaults allowedUserDefaultsArgs false baseDir (contextFor hostname)
     );
 
   # The layering half, for a caller that already read the base file (to
   # share ONE read with another consumer of it).
   layerUserOverrides =
-    fnName: contextFor: baseDir: hostname: base:
+    fnName: contextFor: baseDir: hostname: callArgs: base:
+    let
+      afterBase = addExtra fnName (toString (userDefaultsPath baseDir)) callArgs (lib.removeAttrs base [
+        "extra"
+      ]) (base.extra or { });
+    in
     if hostname == null || baseDir == null then
-      base
+      afterBase
     else
       let
         hostDir = baseDir + "/hosts/${hostname}";
         hostOverrides = readUserDefaults allowedUserHostDefaultsArgs true hostDir (contextFor hostname);
       in
-      applyExtra fnName (toString hostDir) (base // (lib.removeAttrs hostOverrides [ "extra" ])) (
-        hostOverrides.extra or { }
-      );
+      addExtra fnName (toString hostDir) callArgs (
+        afterBase // (lib.removeAttrs hostOverrides [ "extra" ])
+      ) (hostOverrides.extra or { });
 
 in
 {
@@ -263,6 +321,7 @@ in
     accountKindFor
     combine
     applyExtra
+    addExtra
     layerUserOverrides
     userOverridesFor
     ;

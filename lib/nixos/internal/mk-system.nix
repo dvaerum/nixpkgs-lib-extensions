@@ -168,7 +168,7 @@ in
       # `overlays`, `specialArgs` (below); the host-owned keys warn.
       userOverridesFor =
         u:
-        layerUserOverrides "mkNixosSystem" (_: userDefaultsContext u) (userTree.${u} or null) hostname (
+        layerUserOverrides "mkNixosSystem" (_: userDefaultsContext u) (userTree.${u} or null) hostname { } (
           baseDefaultsFor u
         );
 
