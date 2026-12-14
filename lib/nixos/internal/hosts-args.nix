@@ -21,13 +21,19 @@ let
     discoverHostsForUser
     filterUsers
     contextInputsAndRootPathFor
+    sourceRootForUser
+    sourceOptionsForUser
+    recoverRecorded
+    recordedUse
     ;
   inherit (import ./inputs.nix { inherit lib self; }) detectHomeManager;
   inherit (import ./user-defaults.nix { inherit lib self; })
     allowedUserDefaultsArgs
     allowedUserHostDefaultsArgs
     userDefaultsPath
-    readUserDefaults
+    combine
+    applyExtra
+    userOverridesFor
     ;
 
   # ---- argument-merge primitives, shared by planHosts' host layering and
@@ -76,62 +82,36 @@ let
     // lib.intersectAttrs coreArgSet args;
   sameCoreArgs = a: b: lib.all (n: sameValue (a.${n} or null) (b.${n} or null)) coreArgNames;
 
-  # A bare key replaces; `extra.<key>` adds to whatever the merge
-  # produced. Lists concatenate, attrsets merge with `extra` winning a
-  # key conflict, anything else is replaced.
-  combine =
-    fnName: hostname: key: base: add:
-    if lib.isList base && lib.isList add then
-      base ++ add
-    else if lib.isAttrs base && lib.isAttrs add then
-      # recursiveUpdate, not `//`: `inputContributions` is two levels
-      # (input -> channel), so a shallow merge let
-      # `extra.inputContributions.vendor.overlays = null;` replace the
-      # whole per-input entry and silently drop a sibling
-      # `nixosModules` selection -- the wrong modules got imported with
-      # no error, because the fallback rule happens to succeed.
-      lib.recursiveUpdate base add
-    # `else add` is right for scalars (group, userModule, ...), but
-    # base and add being DIFFERENT container kinds is never a
-    # deliberate "add" -- falling through to `add` silently threw the
-    # fleet-wide base away.
-    else if lib.isList base != lib.isList add || lib.isAttrs base != lib.isAttrs add then
-      throw "${fnName}: host `${hostname}`: `extra.${key}` is a ${builtins.typeOf add} but the value it must add to is a ${builtins.typeOf base}. `extra` ADDS to the merged value (lists concatenate, attrsets merge); to replace it outright, set `${key}` directly on the host."
-    else
-      add;
-  applyExtra =
-    fnName: hostname: merged: extra:
-    lib.foldl' (
-      acc: k:
-      acc
-      // {
-        ${k} = if acc ? ${k} then combine fnName hostname k acc.${k} extra.${k} else extra.${k};
-      }
-    ) merged (lib.attrNames extra);
-
   # ---- per-user layering (users/<u>/_defaults.nix, and its
   # users/<u>/hosts/<h>/_defaults.nix companion), used by
   # userHomesStandalone and userHomesFromPlan below.
 
-  # The per-user override attrset, fully resolved: the base file (if any)
-  # then the `hosts/<h>` override file (if any) layered on top with the
-  # SAME semantics as above -- a bare key REPLACES, `extra.<key>` ADDS.
-  # `hostname == null` (a host-less home) reads only the base file: there
-  # is no override directory to layer, by construction.
-  userOverridesFor =
-    fnName: contextFor: baseDir: hostname:
+  # A flake source user's recorded `overlays`/`homeModules` (the source's
+  # builder arguments, left in its own built home) already hold what the
+  # source's build merged from that user's `_defaults.nix`; when they apply
+  # (registry.nix's `recordedUse`) the consumer's own merge of the same file
+  # drops those two keys, or the file's overlays and modules would come out
+  # twice. `resolved` is `resolveUsers`' result.
+  withoutRecordedKeys =
+    {
+      resolved,
+      username,
+      hostname,
+    }:
+    overrides:
     let
-      base = readUserDefaults allowedUserDefaultsArgs false baseDir (contextFor hostname);
+      sourceRoot = sourceRootForUser (resolved.userSourceRoot or { }) username;
+      use = recordedUse {
+        recorded = recoverRecorded { inherit sourceRoot username hostname; };
+        inputContributions =
+          (sourceOptionsForUser (resolved.userSourceOptions or { }) username).inputContributions;
+      };
     in
-    if hostname == null || baseDir == null then
-      base
+    if sourceRoot == null then
+      overrides
     else
-      let
-        hostDir = baseDir + "/hosts/${hostname}";
-        hostOverrides = readUserDefaults allowedUserHostDefaultsArgs true hostDir (contextFor hostname);
-      in
-      applyExtra fnName (toString hostDir) (base // (lib.removeAttrs hostOverrides [ "extra" ])) (
-        hostOverrides.extra or { }
+      removeAttrs overrides (
+        lib.optional use.overlays "overlays" ++ lib.optional use.homeModules "homeModules"
       );
 
   # A user's overrides only need a core OF THEIR OWN when they touch a
@@ -679,7 +659,9 @@ let
               extLib = self;
               inherit username hostname lib;
             };
-          overrides = userOverridesFor fnName contextFor (tree.${username} or null) hostname;
+          overrides = withoutRecordedKeys { inherit resolved username hostname; } (
+            userOverridesFor fnName contextFor (tree.${username} or null) hostname
+          );
           userCore = coreForOverrides core checked overrides;
         in
         mkHome userCore (
@@ -804,7 +786,11 @@ let
                   username = u;
                   inherit hostname lib;
                 };
-              overrides = userOverridesFor fnName contextFor (tree.${u} or null) null;
+              overrides = withoutRecordedKeys {
+                resolved = registry;
+                username = u;
+                hostname = null;
+              } (userOverridesFor fnName contextFor (tree.${u} or null) null);
               effectiveSystem = hostlessSystemOrThrow fnName u defaultsSystem systemsInPlay overrides;
               finalArgs = defaultsArgs // overrides // { system = effectiveSystem; };
               # `lib.seq effectiveSystem` is load-bearing, not decoration:
@@ -871,7 +857,11 @@ let
                       hostname = hn;
                       inherit lib;
                     };
-                  rawOverrides = userOverridesFor fnName contextFor (hostTree.${u} or null) hostname;
+                  rawOverrides = withoutRecordedKeys {
+                    resolved = registry;
+                    username = u;
+                    inherit hostname;
+                  } (userOverridesFor fnName contextFor (hostTree.${u} or null) hostname);
                   # The host's OWN `system` wins any contest with the
                   # user's file -- checked here, not merely assumed by
                   # merge order, so the two disagreeing throws instead of

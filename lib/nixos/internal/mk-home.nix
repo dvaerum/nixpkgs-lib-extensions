@@ -21,6 +21,8 @@ let
     sourceHomeModules
     sourceScopedOverlays
     recoverSpecialArgs
+    recoverRecorded
+    recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
     ;
@@ -89,11 +91,21 @@ in
       # then its own `overlays.default`, less what the consumer's own
       # collection already put in the package set (registry.nix's
       # `sourceScopedOverlays`, shared with the system-managed path).
-      ownOverlays = sourceScopedOverlays {
-        inherit sourceRoot;
+      ownOverlays =
+        (sourceScopedOverlays {
+          inherit sourceRoot recorded;
+          inherit (sourceOptions) inputContributions;
+          consumerInputs = inputs;
+          consumerContributions = args.inputContributions or { };
+        }).overlays;
+
+      # What the source passed to ITS builder for this user (null: no record),
+      # and which of it applies here: it replaces the source's exported
+      # `overlays.default`/`homeModules.default` (registry.nix's `recordedUse`).
+      recorded = recoverRecorded { inherit sourceRoot username hostname; };
+      recordedNow = recordedUse {
+        inherit recorded;
         inherit (sourceOptions) inputContributions;
-        consumerInputs = inputs;
-        consumerContributions = args.inputContributions or { };
       };
       pkgs = if ownOverlays == [ ] then ctx.pkgs else ctx.pkgs.appendOverlays ownOverlays;
 
@@ -101,9 +113,18 @@ in
       # source's user gets its own inputs' modules, not the consumer's.
       autoHomeModules =
         let
-          fromSource = sourceHomeModules sourceRoot sourceOptions.inputContributions;
+          fromSource = sourceHomeModules sourceRoot sourceOptions.inputContributions recordedNow.homeModules;
         in
         if fromSource == null then ctx.autoHomeModules else fromSource;
+
+      # The source's recorded modules, spliced like its other files.
+      recordedHomeModules =
+        if recordedNow.homeModules then
+          map (wrapModuleWithOverrides (
+            sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
+          )) recorded.homeModules
+        else
+          [ ];
 
       # The context stays the consumer's, so a flake source's own files get
       # their `rootPath`, `inputs` (and recovered specialArgs) spliced in directly.
@@ -177,6 +198,7 @@ in
           extraSpecialArgs = mySpecialArguments;
           modules =
             autoHomeModules
+            ++ recordedHomeModules
             # the call's own
             ++ homeModules
             # every matched home.nix: the user's own, plus their
@@ -187,6 +209,9 @@ in
               # home gets via home-manager.sharedModules (mk-system.nix)
               (extHomeOptionsModule {
                 inherit hostname group tags;
+                # the builder's own arguments, for a consumer to recover
+                sourceOverlays = args.overlays or [ ];
+                sourceHomeModules = homeModules;
                 allUsers = hostUsers;
                 inherit systemUsers normalUsers;
                 inherit (ctx) inputPkgs channels;

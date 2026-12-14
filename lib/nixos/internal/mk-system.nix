@@ -36,11 +36,20 @@ let
     sourceHomeModules
     sourceScopedOverlays
     recoverSpecialArgs
+    recoverRecorded
+    recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
     ;
+  inherit (import ./context.nix { inherit lib self; }) reservedSpecialArgNames;
   inherit (import ./priorities.nix { inherit lib; }) builderDefaultPriority mkBuilderDefault;
-  inherit (import ./user-defaults.nix { inherit lib self; }) accountKindFor;
+  inherit (import ./user-defaults.nix { inherit lib self; })
+    allowedUserDefaultsArgs
+    userDefaultsPath
+    readUserDefaults
+    resolveAccountKind
+    layerUserOverrides
+    ;
 in
 {
   mkSystem =
@@ -129,6 +138,19 @@ in
       # -- NixOS fixes its uid at 0, a platform invariant, the same
       # by-name special case `declareZfsRootDisk` uses for the identical
       # reason (see lib/disko/declare-zfs-root-disk.nix).
+      #
+      # ONE read of the base file serves both this and the home-shaping
+      # arguments below (`userOverridesFor`).
+      userDefaultsContext =
+        u:
+        contextInputsAndRootPathFor discoveredTree u inputs mySpecialArguments.rootPath
+        // {
+          inherit hostname lib;
+          username = u;
+          extLib = self;
+        };
+      baseDefaultsFor =
+        u: readUserDefaults allowedUserDefaultsArgs false (userTree.${u} or null) (userDefaultsContext u);
       accountKindForUser =
         username:
         if username == "root" then
@@ -137,13 +159,18 @@ in
             isNormalUser = false;
           }
         else
-          accountKindFor (userTree.${username} or null) (
-            contextInputsAndRootPathFor discoveredTree username inputs mySpecialArguments.rootPath
-            // {
-              inherit hostname lib username;
-              extLib = self;
-            }
-          );
+          resolveAccountKind (userDefaultsPath (userTree.${username} or null)) (baseDefaultsFor username);
+
+      # The per-user builder arguments of a user's home (base file, then its
+      # `hosts/<h>` layer with the `extra` semantics -- the function the
+      # standalone path uses), read only for users whose home is system-managed
+      # here. What a system-managed home can apply of them: `homeModules`,
+      # `overlays`, `specialArgs` (below); the host-owned keys warn.
+      userOverridesFor =
+        u:
+        layerUserOverrides "mkNixosSystem" (_: userDefaultsContext u) (userTree.${u} or null) hostname (
+          baseDefaultsFor u
+        );
 
       systemUsers = lib.filter (u: (accountKindForUser u).isSystemUser) hostUsers;
       normalUsers = lib.filter (u: (accountKindForUser u).isNormalUser) hostUsers;
@@ -189,6 +216,24 @@ in
       );
       sourceRootFor = u: sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
 
+      # What the source passed to ITS builder for this user (`null`: no
+      # record), and which of it applies here -- it replaces the source's
+      # exported `overlays.default`/`homeModules.default` and already contains
+      # the user's own `_defaults.nix` layer (registry.nix's `recordedUse`).
+      recordedFor =
+        u:
+        recoverRecorded {
+          sourceRoot = sourceRootFor u;
+          username = u;
+          inherit hostname;
+        };
+      recordedNow =
+        u:
+        recordedUse {
+          recorded = recordedFor u;
+          inherit (sourceOptionsFor u) inputContributions;
+        };
+
       sourceOverridesFor =
         u:
         let
@@ -199,6 +244,24 @@ in
         else
           sourceFileArgs sourceRootPath
           // lib.optionalAttrs (recoveredFor.${u} != null) recoveredFor.${u}.args;
+
+      # What is spliced into a system-managed HOME's own files: the source's
+      # (rootPath, inputs, recovered specialArgs) with the user's own
+      # `_defaults.nix` `specialArgs` on top. `null` when there is nothing.
+      homeOverridesFor =
+        u:
+        let
+          userSpecialArgs = (userOverridesFor u).specialArgs or { };
+          reserved = lib.genAttrs reservedSpecialArgNames (_: null);
+          shadowed = lib.attrNames (lib.intersectAttrs reserved userSpecialArgs);
+          base = sourceOverridesFor u;
+        in
+        if shadowed != [ ] then
+          throw "nixpkgs-lib-extensions: host `${hostname}`: users/${u}/_defaults.nix `specialArgs` may not redefine the reserved name(s) ${lib.concatStringsSep ", " shadowed} -- they are builder-owned or module-system names (see the `specialArgs` entry of mkNixosSystem)."
+        else if base == null && userSpecialArgs == { } then
+          null
+        else
+          (if base == null then { } else base) // userSpecialArgs;
 
       # Every matched user directory may ship a configuration.nix
       # (e.g. creating the user's account and groups); all of them are
@@ -276,7 +339,9 @@ in
       userAutoHomeModules =
         u:
         let
-          fromSource = sourceHomeModules (sourceRootFor u) (sourceOptionsFor u).inputContributions;
+          fromSource =
+            sourceHomeModules (sourceRootFor u) (sourceOptionsFor u).inputContributions
+              (recordedNow u).homeModules;
         in
         if fromSource == null then autoHomeModules else fromSource;
 
@@ -310,17 +375,25 @@ in
             dropped = lib.unique (lib.concatMap (x: recoveredFor.${x}.dropped) crossing);
           });
 
-      # What a source adds to its users' private pkgs: the overlays of its
+      # What is added to a user's private pkgs: the overlays of the source's
       # inputs, then its own `overlays.default` -- less whatever the host's
-      # pkgs already carry (registry.nix's `sourceScopedOverlays`).
+      # pkgs already carry (registry.nix's `sourceScopedOverlays`) -- then the
+      # user's own `_defaults.nix` overlays.
       ownOverlaysFor =
         u:
-        sourceScopedOverlays {
-          sourceRoot = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
-          inherit (sourceOptionsFor u) inputContributions;
-          consumerInputs = inputs;
-          consumerContributions = args.inputContributions or { };
-        };
+        let
+          scoped = sourceScopedOverlays {
+            sourceRoot = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
+            recorded = recordedFor u;
+            inherit (sourceOptionsFor u) inputContributions;
+            consumerInputs = inputs;
+            consumerContributions = args.inputContributions or { };
+          };
+        in
+        scoped.overlays
+        # the user's own `_defaults.nix` overlays, last: the user wins -- unless
+        # the record applies, which already holds them
+        ++ lib.optionals (!scoped.recordedUsed) ((userOverridesFor u).overlays or [ ]);
 
       # `shared` mode: the source's `overlays.default` and its inputs' overlays
       # reach this home nowhere, unless the host's pkgs already carry its attribute names.
@@ -332,7 +405,40 @@ in
             && modeFor u == "shared"
             && lib.filter (o: !(overlayProvided o)) (ownOverlaysFor u) != [ ]
           )
-          "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- its standard output `overlays.default` and the overlays of the source's inputs -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
+          (
+            if sourceRootFor u == null then
+              sharedUserOverlaysMessage u
+            else
+              "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- its standard output `overlays.default`, the overlays of the source's inputs and the overlays set in users/${u}/_defaults.nix, or recorded from the source's own builder call -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\")."
+          );
+
+      # The same case for a user of the consumer's own tree: only its own
+      # `_defaults.nix` overlays are at stake, and there is no wrapper to
+      # silence it with.
+      sharedUserOverlaysMessage =
+        u:
+        "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` has `overlays` in users/${u}/_defaults.nix that are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Set `loginContextMode = \"scoped\"` to apply them to this home only, or move them to the host.";
+
+      # The `_defaults.nix` keys only the host can decide (its pkgs, nixpkgs
+      # configuration and architecture are the host's, and unfree permission is
+      # the host owner's consent to give): one warning per source user, naming
+      # them. A user of the consumer's own tree is not warned -- there is no
+      # per-source switch to silence it with, and the file is the consumer's own.
+      hostOwnedKeys = [
+        "system"
+        "nixpkgsConfig"
+        "allowedUnfreePackages"
+        "permittedInsecurePackages"
+      ];
+      hostOwnedWarnings =
+        u:
+        let
+          keys = lib.filter (k: (userOverridesFor u) ? ${k}) hostOwnedKeys;
+        in
+        lib.optional (sourceRootFor u != null && (sourceOptionsFor u).warnDroppedContext && keys != [ ])
+          "nixpkgs-lib-extensions: host `${hostname}`: users/${u}/_defaults.nix sets ${
+            lib.concatMapStringsSep ", " (k: "`${k}`") keys
+          }, which a system-managed home cannot apply: the host owns its package set, nixpkgs configuration and architecture, and unfree permission is the host owner's decision to give (docs/getting-started.md, \"Unfree packages: the host decides\"). Set them on the host instead (builder arguments of the same name); a standalone home built from this file still applies them. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
 
       # The per-home addition of `scoped` mode: the source's own
       # `overlays.default`, on a pkgs private to this home.
@@ -358,6 +464,7 @@ in
             imports = [ hmNixosModule ];
             warnings = lib.seq hostLoginContextMode (
               lib.concatMap sourceContextWarnings systemUsersWithHome
+              ++ lib.concatMap hostOwnedWarnings systemUsersWithHome
               ++ lib.concatMap recoveryWarnings systemUsersWithHome
             );
             home-manager = {
@@ -414,7 +521,13 @@ in
                   # entirely (see its own doc comment in registry.nix).
                   # `userNixosConfigs` above needs the exact same
                   # override, hence the shared `sourceOverridesFor`.
-                  overrides = sourceOverridesFor u;
+                  overrides = homeOverridesFor u;
+                  # the record already holds the user's own modules
+                  userModules =
+                    if (recordedNow u).homeModules then
+                      (recordedFor u).homeModules
+                    else
+                      (userOverridesFor u).homeModules or [ ];
                 in
                 {
                   # `username` as a module arg (extraSpecialArgs cannot
@@ -430,6 +543,9 @@ in
                         map (wrapModuleWithOverrides overrides) (resolveUser userTree hostname u).homeModules
                     )
                     ++ userAutoHomeModules u
+                    # the user's own `_defaults.nix` modules, after the
+                    # source-level ones, with the same splice as its files
+                    ++ (if overrides == null then userModules else map (wrapModuleWithOverrides overrides) userModules)
                     ++ scopedSourceModules u;
                 }
               );

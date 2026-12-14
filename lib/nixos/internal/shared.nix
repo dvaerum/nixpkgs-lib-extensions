@@ -47,6 +47,8 @@
     sourceHomeModules
     sourceScopedOverlays
     recoverSpecialArgs
+    recoverRecorded
+    recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
     ;

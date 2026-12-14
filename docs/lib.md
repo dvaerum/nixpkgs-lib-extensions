@@ -1795,8 +1795,9 @@ mkHomeConfiguration :: Attribute -> HomeManagerConfiguration
   `configuration.nix`). Which of those files make up this home is
   described above and under `hostname`. A user discovered in a
   flake source gets that source's tree as `rootPath`, its recovered
-  `specialArgs`, the modules and overlays of its own inputs and its own
-  `homeModules.default`/`overlays.default` (see `mkNixosSystem`'s
+  `specialArgs`, the modules and overlays of its own inputs, the
+  `overlays`/`homeModules` its own builder recorded in the home (else its
+  `homeModules.default`/`overlays.default`) (see `mkNixosSystem`'s
   `loginFlakeRef` entry); `pkgs`, `lib` and `home-manager` stay the
   consumer's.
 
@@ -2085,7 +2086,13 @@ mkNixosSystem :: Attribute -> NixosSystem
   `homeModules.default`/`overlays.default` outputs and the overlays of
   its own `inputs` (inputs' first, its own last, on a per-home `pkgs`,
   per `loginContextMode`; one the host already carries is not applied
-  again). Each home gets the input modules of its own origin only.
+  again). A source whose homes are built by this library's builder
+  needs no exported outputs: the `overlays` and `homeModules` it passed
+  to its builder are recorded in each home
+  (`nixpkgsLibExtensions.sourceOverlays`/`.sourceHomeModules`) and
+  applied instead of the exported ones, never together with them; a home
+  with no record (hand-rolled, or built by an older library) falls back
+  to the exported outputs. Each home gets the input modules of its own origin only.
   Unfree permission stays the HOST's `allowedUnfreePackages`. A system-managed home always keeps
   the HOST's own `nixpkgs`. The per-source wrapper keys: `loginContextMode`
   (a host argument too, the wrapper's wins), `warnDroppedContext = false`
@@ -2177,12 +2184,19 @@ mkNixosSystem :: Attribute -> NixosSystem
 - **`users/<u>/_defaults.nix`**
   NOT a builder argument -- documented here because this is the
   natural place to find it. It, and its
-  `users/<u>/hosts/<h>/_defaults.nix` companion, let a STANDALONE
-  home (`mkHomeConfiguration`/`buildHomeConfigurations`/
-  `buildConfigurations` -- never a system-managed one, which already
-  has the system's own `pkgs`) carry its own `system` and a handful
-  of other home-scoped arguments, read from the tree instead of from
-  the caller. Either an attrset or a function receiving `{ inputs,
+  `users/<u>/hosts/<h>/_defaults.nix` companion, let a home carry its
+  own `system` and a handful of other home-scoped arguments, read from
+  the tree instead of from the caller. A STANDALONE home
+  (`mkHomeConfiguration`/`buildHomeConfigurations`/
+  `buildConfigurations`) applies them all; a SYSTEM-managed home (this
+  builder) applies the user's `homeModules` (after the source-level
+  ones), `overlays` (last on that user's private `pkgs`; not in
+  `loginContextMode = "shared"`) and `specialArgs` (over the recovered
+  ones) for that user only, ignores `tags`/`homeAutoUpgrade*`, and for
+  the host-owned keys `system`, `nixpkgsConfig`,
+  `allowedUnfreePackages` and `permittedInsecurePackages` warns once per
+  source user (`warnDroppedContext = false` silences it): the host
+  decides those. Either an attrset or a function receiving `{ inputs,
   rootPath, extLib, lib, username, hostname, ... }` (`lib` is
   nixpkgs' PLAIN lib here, not the module lib -- it has none of this
   library's own additions, because those live inside the very core

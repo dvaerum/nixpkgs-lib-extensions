@@ -467,6 +467,8 @@ let
     normalUsers = null;
     inputPkgs = null;
     channels = null;
+    sourceOverlays = null;
+    sourceHomeModules = null;
   };
 
   # Every name a `specialArgs` may not redefine: the builder-owned ones,

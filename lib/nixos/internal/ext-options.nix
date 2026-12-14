@@ -218,6 +218,8 @@ in
       normalUsers,
       inputPkgs,
       channels,
+      sourceOverlays ? [ ],
+      sourceHomeModules ? [ ],
     }:
     {
       _file = ./ext-options.nix;
@@ -233,6 +235,37 @@ in
             ;
         }
         // {
+          # The home builder's own `overlays` and `homeModules` arguments,
+          # recorded so a consumer that takes this home's user from a
+          # `loginFlakeRef` flake can apply them (registry.nix's
+          # `recoverRecorded`). `types.raw`: the values are neither merged
+          # nor forced. Metadata only: nothing in the home reads them, so
+          # the home's derivation does not depend on them.
+          sourceOverlays = mkOption {
+            type = types.listOf types.raw;
+            readOnly = true;
+            default = sourceOverlays;
+            defaultText = literalMD "the builder's `overlays` argument (none for a system-managed home)";
+            description = ''
+              The `overlays` argument of the builder that built this home,
+              exactly as given (after the user's `_defaults.nix` was merged
+              in): not the overlays collected from inputs. A consumer applies
+              them to this home's user. Read-only.
+            '';
+          };
+          sourceHomeModules = mkOption {
+            type = types.listOf types.raw;
+            readOnly = true;
+            default = sourceHomeModules;
+            defaultText = literalMD "the builder's `homeModules` argument (none for a system-managed home)";
+            description = ''
+              The `homeModules` argument of the builder that built this
+              home, exactly as given (after the user's `_defaults.nix` was
+              merged in): not the modules collected from inputs, not the
+              library's own. A consumer applies them to this home's user.
+              Read-only.
+            '';
+          };
           hostname = mkOption {
             type = types.nullOr types.str;
             readOnly = true;

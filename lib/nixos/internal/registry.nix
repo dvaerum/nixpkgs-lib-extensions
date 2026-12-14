@@ -561,16 +561,27 @@ let
   # `homeModules.default` is collected like any input's; the source's
   # wrapper `inputContributions` narrows them.
   sourceHomeModules =
-    sourceRoot: inputContributions:
+    sourceRoot: inputContributions: recordedUsed:
     let
       sourceInputs = sourceInputsOf sourceRoot;
+      # the recorded modules replace the source's exported `homeModules.default`
+      contributions =
+        if recordedUsed then
+          inputContributions
+          // {
+            self = (if lib.isAttrs (inputContributions.self or null) then inputContributions.self else { }) // {
+              homeModules = null;
+            };
+          }
+        else
+          inputContributions;
     in
     if sourceInputs == null then
       null
     else
       (collectFromInputs {
         inputs = sourceInputs;
-        inherit inputContributions;
+        inputContributions = contributions;
         baseLib = lib;
       }).collected.homeModules;
 
@@ -606,6 +617,55 @@ let
       && !(c != null && (lib.isFunction c || c ? overlays))
     ) (lib.attrNames inputs);
 
+  # What the source's wrapper `inputContributions.self.<channel>` says about
+  # its own outputs for one channel: `"off"` (null, or the whole `self` null),
+  # `"explicit"` (a list, `"*"` or a function remap: the exported entries are
+  # chosen by hand) or `"unset"`.
+  selfSelection =
+    channel: inputContributions:
+    let
+      self = inputContributions.self or "unset";
+    in
+    if self == "unset" then
+      "unset"
+    else if self == null then
+      "off"
+    else if !(lib.isAttrs self) then
+      "explicit"
+    else if !(self ? ${channel}) then
+      "unset"
+    else if self.${channel} == null then
+      "off"
+    else
+      "explicit";
+
+  # Which of a source's recorded lists apply to one user. The recorded
+  # `overlays`/`homeModules` (the source's own builder arguments, see
+  # `recoverRecorded`) REPLACE the standard outputs
+  # `overlays.default`/`homeModules.default`, never stack with them: two
+  # copies of one module declare its options twice, and an overlay cannot be
+  # compared to recognise a duplicate. A recorded list applies when it is not
+  # empty and the wrapper leaves that channel of `self` unset (`null` switches
+  # the source's own off for both routes; an explicit selection picks exported
+  # entries). When the source is ALSO one of the consumer's inputs, the
+  # consumer's collection applies its exported overlay host-wide as before and
+  # the recorded ones are added for its users: an overlay both exported and
+  # recorded is then applied twice for them (idempotent for overlays that only
+  # add attributes).
+  recordedUse =
+    {
+      recorded,
+      inputContributions,
+    }:
+    let
+      has = channel: recorded != null && recorded.${channel} != [ ];
+      unset = channel: selfSelection channel inputContributions == "unset";
+    in
+    {
+      homeModules = has "homeModules" && unset "homeModules";
+      overlays = has "overlays" && unset "overlays";
+    };
+
   # Everything a flake source adds to the pkgs private to its users' homes,
   # in the ORDER of the single `appendOverlays` they go through: the
   # overlays of the source's own INPUTS first (collected by the very
@@ -623,8 +683,10 @@ let
       inputContributions,
       consumerInputs,
       consumerContributions,
+      recorded ? null,
     }:
     let
+      use = recordedUse { inherit recorded inputContributions; };
       sourceInputs = sourceInputsOf sourceRoot;
       inputs = lib.removeAttrs sourceInputs [ "self" ];
       consumerHas =
@@ -650,12 +712,17 @@ let
             baseLib = lib;
           }).collected.overlays;
       own =
-        if consumerCollectsOverlaysOf consumerInputs consumerContributions sourceRoot then
+        if use.overlays then
+          recorded.overlays
+        else if consumerCollectsOverlaysOf consumerInputs consumerContributions sourceRoot then
           [ ]
         else
           sourceOwnOverlays sourceRoot inputContributions;
     in
-    fromInputs ++ own;
+    {
+      overlays = fromInputs ++ own;
+      recordedUsed = use.overlays;
+    };
 
   # `value` without its derivations (at any depth of nested attrsets and
   # lists), and the dotted/indexed path of each one dropped. An attrset that
@@ -717,12 +784,14 @@ let
   # When the source's home was built for another `system` than the
   # consumer's, derivation-valued arguments are dropped (`dropped`) since they
   # would be the wrong platform's.
-  recoverSpecialArgs =
+  # The source's own built home for `username` on `hostname`:
+  # `homeConfigurations."<user>@<host>"` first, then `."<user>"`; `null` when
+  # there is none (no `homeConfigurations` output, or reading it throws).
+  sourceHomeFor =
     {
       sourceRoot,
       username,
       hostname,
-      system,
     }:
     let
       homesProbe = builtins.tryEval (
@@ -741,7 +810,21 @@ let
           lib.findFirst (n: homes ? ${n}) null (
             lib.optional (hostname != null) "${username}@${hostname}" ++ [ username ]
           );
-      home = homes.${name};
+    in
+    if name == null then null else { home = homes.${name}; };
+
+  recoverSpecialArgs =
+    {
+      sourceRoot,
+      username,
+      hostname,
+      system,
+    }:
+    let
+      found = sourceHomeFor { inherit sourceRoot username hostname; };
+      # `found == null` is the only test made outside a tryEval: the home itself
+      # is never forced, only what is read from it
+      home = found.home;
       argsProbe = builtins.tryEval (
         let
           a = home._module.specialArgs;
@@ -754,7 +837,7 @@ let
       differs = sourceSystem != null && sourceSystem != system;
       stripped = stripDerivations custom;
     in
-    if name == null || !argsProbe.success then
+    if found == null || !argsProbe.success then
       null
     else
       {
@@ -762,6 +845,55 @@ let
         dropped = if differs then stripped.dropped else [ ];
         inherit sourceSystem differs;
       };
+
+  # The `overlays` and `homeModules` the source passed to the builder that
+  # built its home for this user, read from the record that builder leaves
+  # in the home (`nixpkgsLibExtensions.sourceOverlays`/`.sourceHomeModules`,
+  # ext-options.nix): `{ overlays; homeModules; }`, or `null` when there is
+  # no record -- no such home, a hand-rolled home, or one built by an older
+  # library, which declares no such option. The option is looked up in
+  # `options` first: a missing attribute is not catchable, so reading
+  # `config` blindly would turn "no record" into an evaluation error. The
+  # same home value the specialArgs recovery reads, so it is evaluated once.
+  recoverRecorded =
+    {
+      sourceRoot,
+      username,
+      hostname,
+    }:
+    let
+      found = sourceHomeFor { inherit sourceRoot username hostname; };
+      home = found.home;
+      declared = builtins.tryEval (
+        found != null
+        && lib.hasAttrByPath [
+          "options"
+          "nixpkgsLibExtensions"
+          "sourceOverlays"
+        ] home
+        && lib.hasAttrByPath [
+          "options"
+          "nixpkgsLibExtensions"
+          "sourceHomeModules"
+        ] home
+      );
+      # The option's DEFAULT: the option is read-only, so it is the only value
+      # it can have. `home.config` is avoided on purpose: home-manager wraps
+      # it in its assertion and warning checks, which would evaluate (and
+      # print) every warning of the source's home.
+      read = builtins.tryEval (
+        let
+          o = home.options.nixpkgsLibExtensions;
+        in
+        builtins.seq (builtins.length o.sourceOverlays.default) (
+          builtins.seq (builtins.length o.sourceHomeModules.default) {
+            overlays = o.sourceOverlays.default;
+            homeModules = o.sourceHomeModules.default;
+          }
+        )
+      );
+    in
+    if declared.success && declared.value && read.success then read.value else null;
 
   recoveryWarningMessage =
     {
@@ -855,6 +987,8 @@ in
     sourceHomeModules
     sourceScopedOverlays
     recoverSpecialArgs
+    recoverRecorded
+    recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
     ;

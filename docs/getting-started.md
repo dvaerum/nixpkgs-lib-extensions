@@ -223,16 +223,45 @@ see [Where the tree is read from](#where-the-tree-is-read-from)),
 `home.nix`/`configuration.nix` -- so a `_defaults.nix` doing `(rootPath
 + /shared/x.nix)` resolves against the source's tree, not the
 consumer's -- in every evaluation of the file, including the host's
-account-kind detection (`isSystemUser`/`isNormalUser`). Beyond `system` it may set `homeModules`, `specialArgs`,
-`tags`, `homeAutoUpgrade`/`homeAutoUpgradeFlakeRef`, and the per-user
-nixpkgs knobs (`overlays`, `nixpkgsConfig`, `allowedUnfreePackages`,
-`permittedInsecurePackages`) -- see `mkNixosSystem`'s own reference
-entry for the complete list, the two `_defaults.nix` files' merge rule,
-and what a DECLARED host's own `system` disagreeing with a user's file
-does (it
-throws, naming both -- a host's architecture is not a user's to
-override). Applies to standalone homes only; a system-managed home
-already has the system's own `pkgs`.
+account-kind detection (`isSystemUser`/`isNormalUser`).
+
+What each key does depends on who builds the home. The file is read the
+same way everywhere (the base file, then the `hosts/<h>` file with its
+`extra` slot: a bare key replaces, `extra.<key>` adds):
+
+| Key | Standalone home (consumer-built) | System-managed home (host) |
+|---|---|---|
+| `homeModules` | applied | applied to that user only, after the modules of the source and its inputs |
+| `overlays` | applied | applied to that user's private `pkgs`, after the overlays of the source and its inputs (`loginContextMode = "scoped"`; with `"shared"` not applied, with a warning); a user with no overlays anywhere gets no private `pkgs` |
+| `specialArgs` | applied | merged over the source's recovered ones for that user (the user's value wins), usable inside `imports`; the library's reserved names throw |
+| `isSystemUser`, `isNormalUser` | only feed `nixpkgsLibExtensions.systemUsers`/`normalUsers` | decide the user's NixOS account (base file only) |
+| `tags`, `homeAutoUpgrade`, `homeAutoUpgradeFlakeRef` | applied | no effect: the host's `tags` reach every home, and a system-managed home never gets an auto-upgrade timer |
+| `system`, `nixpkgsConfig`, `allowedUnfreePackages`, `permittedInsecurePackages` | applied (`system` disagreeing with a declared host throws, naming both) | **host-owned, not applied**: a source user's file that sets one warns once per user ([Unfree packages: the host decides](#unfree-packages-the-host-decides)); `warnDroppedContext = false` in the source's wrapper silences it. A user of the consumer's own tree is not warned |
+
+When the source built that user's home with this library's builder, the
+`overlays` and `homeModules` it was built with -- this file's included -- are
+[recorded](#what-the-sources-own-builder-call-gives) and applied instead, so
+the host does not apply the file's two keys a second time.
+
+A user with no `_defaults.nix` costs nothing. On a host the file is read
+only for users on that host, and its `homeModules`, `overlays` and
+`specialArgs` are the user's own layer on top of what [the source
+brings](#what-a-source-flake-brings): the source's modules and overlays
+first, the user's last.
+
+```nix
+# example-home-config/users/ana/_defaults.nix -- only ana needs these
+{ rootPath, ... }:
+{
+  homeModules = [ (rootPath + "/modules/ana-extras.nix") ];
+  overlays = [ (final: prev: { ana-tool = final.callPackage (rootPath + "/pkgs/ana-tool.nix") { }; }) ];
+}
+```
+
+On a host that takes `ana` from `example-home-config`, only `ana`'s home
+gets `ana-extras.nix` and `pkgs.ana-tool`; the source's other users and the
+host's own `pkgs` do not. See `mkNixosSystem`'s own reference entry
+for the complete list of keys and the two files' merge rule.
 
 A host-less home's `system` resolves in order: its own file, else the
 fleet's `_defaults.system`, else building it throws rather than
@@ -327,7 +356,9 @@ the flake value:
 | `specialArgs` | recovered from the source's `homeConfigurations` | [A source's own specialArgs](#a-sources-own-specialargs) |
 | home modules of its inputs | the source's own `inputs`, never the consumer's | [Which input modules a home gets](#which-input-modules-a-home-gets) |
 | overlays of its inputs | the source's own `inputs`, on a package set private to that source's users | [The overlays of a source's inputs](#the-overlays-of-a-sources-inputs) |
-| its own `homeModules.default`, `overlays.default` | flake outputs, applied to that source's users only | [A source's own outputs](#a-sources-own-outputs) |
+| the `overlays` and `homeModules` its own builder call was given | recorded in the source's built home, applied to that source's users only | [What the source's own builder call gives](#what-the-sources-own-builder-call-gives) |
+| its own `homeModules.default`, `overlays.default` | flake outputs, applied to that source's users only; used only when nothing is recorded | [A source's own outputs](#a-sources-own-outputs) |
+| a user's own `homeModules`, `overlays`, `specialArgs` | `users/<u>/_defaults.nix`, a layer for that user alone, on top of everything above | [Per-user builder arguments](#per-user-builder-arguments) |
 | permission to use unfree packages | **not** brought: the host's `allowedUnfreePackages` decides | [Unfree packages: the host decides](#unfree-packages-the-host-decides) |
 
 `rootPath` is the source's `outPath`; `inputs.self` is the source's flake
@@ -339,6 +370,11 @@ host's modules keep the consumer's `inputs`. A source given as a plain path
 or a string does not say where its own tree starts, and a flake value
 without usable `inputs` has none to give: both keep the consumer's
 `rootPath` and `inputs`. This holds for every build mechanism below.
+
+On top of that, a source user's own `users/<u>/_defaults.nix` adds a
+layer for that user alone: its `homeModules` after the source-level ones,
+its `overlays` last, its `specialArgs` over the recovered ones ([Per-user
+builder arguments](#per-user-builder-arguments)).
 
 What it does **not** bring: `nixpkgs`, `lib`, `home-manager` and the
 package set's configuration (unfree permissions included) stay those of
@@ -402,9 +438,9 @@ flowchart TD
     A(["a user discovered in a loginFlakeRef source"]) --> B{"flake value,<br/>or path/string source?"}
     B -->|"path / string"| C["consumer's context unchanged"]
     B -->|"flake value"| D{"which build?"}
-    D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath and inputs, recovered<br/>specialArgs, input modules of ITS inputs (home.nix only),<br/>its homeModules.default"]
+    D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath and inputs, recovered<br/>specialArgs, input modules of ITS inputs (home.nix only),<br/>the modules its builder was given (else its homeModules.default),<br/>then the user's own _defaults.nix homeModules / specialArgs"]
     E --> H{"loginContextMode"}
-    H -->|"scoped (default)"| I["overlays of ITS inputs, then its overlays.default,<br/>on a private pkgs for that source's users"]
+    H -->|"scoped (default)"| I["overlays of ITS inputs, the overlays its builder was given<br/>(else its overlays.default), then the user's own<br/>_defaults.nix overlays, on a private pkgs"]
     H -->|shared| J["overlay not applied,<br/>warning"]
     D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, inputs, specialArgs,<br/>modules, overlay"]
     D -->|"login-managed<br/>(loginHomes)"| G["the source's own homeConfigurations<br/>output, built by the source"]
@@ -536,10 +572,67 @@ inputs = {
 };
 ```
 
+### What the source's own builder call gives
+
+A source whose homes are built by this library's builder
+(`buildHomeConfigurations`, `mkHomeConfiguration`) needs nothing exported:
+the `overlays` and `homeModules` it passes to that builder are recorded in
+each built home as the read-only options `nixpkgsLibExtensions.sourceOverlays`
+and `nixpkgsLibExtensions.sourceHomeModules`, exactly as given (after the
+user's own `_defaults.nix` was merged in; not the overlays and modules
+collected from inputs, not the library's own). A consumer reads them from the
+source's `homeConfigurations."<user>@<host>"` (else `."<user>"`), like the
+[recovered specialArgs](#a-sources-own-specialargs), and applies them to that
+source's users only. Reading them evaluates the home's modules, not its
+configuration, and the record does not change the home's derivation.
+
+Where they sit, and what wins:
+
+- **Order:** overlays of the source's inputs, then the recorded (else the
+  exported) overlays, then the user's own
+  [`_defaults.nix`](#per-user-builder-arguments) layer last; modules the same.
+- **Recorded wins over exported, never both.** The recorded lists replace the
+  source's exported `overlays.default`/`homeModules.default` for that user:
+  two copies of a module would declare its options twice, and overlays
+  cannot be compared to spot a duplicate. A recorded list that is empty
+  falls back to the exported one. The wrapper's `inputContributions.self`
+  can switch both off (`overlays = null`, `homeModules = null`); an explicit
+  selection there (a list or `"*"`) picks exported entries instead.
+- **The user's `_defaults.nix` layer is already in the record,** so it is not
+  applied a second time -- on a host and in a consumer-built standalone home
+  alike. A `hosts/<h>/_defaults.nix` that the source did not build as
+  `<user>@<h>` is therefore not seen; build that home in the source, or export.
+- **The source is also a consumer input:** the consumer's collection still
+  applies the source's exported `overlays.default` host-wide, and the recorded
+  overlays are added for the source's users. An overlay that is both exported
+  and passed to the builder is therefore applied twice for them: harmless for
+  an overlay that only adds attributes, visible for one that accumulates.
+- **Values come from the source's build:** recorded overlays and modules are
+  the source's own values, so what they capture (its pinned inputs, for
+  example a `nixpkgs-unstable` input) is the source's, not the consumer's.
+- **`loginContextMode = "shared"`:** recorded overlays are not applied and the
+  warning names them; recorded modules still apply.
+- **No record:** a hand-rolled home (`homeManagerConfiguration` directly), no
+  `homeConfigurations`, or a source built by an older library version falls
+  back to the exported outputs, silently.
+
+```nix
+# example-home-config/flake.nix -- nothing exported
+homeConfigurations = extLib.buildHomeConfigurations {
+  inherit inputs system;
+  overlays = [ (final: prev: { greeter = final.callPackage ./pkgs/greeter.nix { }; }) ];
+  homeModules = [ ./modules/greeting.nix ];
+};
+# a consumer host with loginFlakeRef = inputs.example-home-config: the
+# source's users get the module, and pkgs.greeter on their private pkgs
+```
+
 ### A source's own outputs
 
 A source's own `homeModules.default` and `overlays.default` are applied
-to **that source's users only**. The
+to **that source's users only** -- when the source's own builder call
+recorded none for that user ([What the source's own builder call
+gives](#what-the-sources-own-builder-call-gives)). The
 library reads them like an input named `self` (the same default /
 sole-entry rule and [`inputContributions`](#selecting-what-an-input-contributes)
 as any input; the consumer narrows them with the source wrapper's
@@ -1103,14 +1196,15 @@ lists what is automatic.
 | `inputs` | yes | the source's own `inputs` plus `self`, as a module argument of its files | the same |
 | `specialArgs` | yes | recovered from the source's own built home | the same (module arguments of the source's files) |
 | `rootPath` | yes | the source's own tree | the same, per user |
-| `overlays` | yes | **never** | **never** |
+| `overlays` | yes | from the record, when the source's home was built by this library's builder, else **never** | the same, for that source's users only, on a private `pkgs` |
 | the overlays its inputs export | yes | yes (the source's own inputs, on the consumer's `pkgs`, unless the consumer has the same input) | yes, for that source's users only, on a private `pkgs` (`"scoped"`) |
 | `nixpkgs`, `patches`, `homeManager` | yes | **never** (the consumer's call) | **never** (the host's) |
 | `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | **never** (the consumer's call) | **never** (the host's; [Unfree packages: the host decides](#unfree-packages-the-host-decides)) |
 | `inputContributions` | yes | the wrapper's `inputContributions` decides, for the source's inputs | the same |
 | the home modules its inputs export | yes | yes (the source's own inputs, as the home's whole auto-collected set) | yes, the same: never the consumer's |
-| `homeModules` | yes | **never** | **never** |
+| `homeModules` | yes | from the record, as above, else **never** | the same, for that source's users only |
 | `tags`, `group`, `homeAutoUpgrade*` | yes | the consumer's own call decides | the consumer's own call decides |
+| per-user `homeModules`, `overlays`, `specialArgs` from `users/<u>/_defaults.nix` | yes | yes | yes, for that user only ([Per-user builder arguments](#per-user-builder-arguments)); its `system`, `nixpkgsConfig`, `allowedUnfreePackages`, `permittedInsecurePackages` are the host's, and warn |
 | `homeModules.default` / `overlays.default` **exported as flake outputs** | yes, when `self` is in `inputs` | yes, automatically | yes, automatically, for that source's users only: the module in their module list, the overlay on a `pkgs` private to the home (`"scoped"`; with `"shared"` it is dropped with a warning) |
 
 What a system-managed home always gets, whatever the source does: the
@@ -1135,7 +1229,7 @@ dropped for which user:
 ```
 error: The option `home-manager.users.alice.services.portableProbe' does not exist.
 ```
-a module the source only passed as its own `homeModules` argument;
+a module the source only passed as its own `homeModules` argument, when its homes are not built by this library's builder (so nothing is recorded);
 ```
 error: attribute 'unstable' missing
        at .../home.nix:6:21:   home.packages = [ pkgs.unstable.hello ];
@@ -1163,8 +1257,11 @@ flowchart TD
     E --> E1["the HOST names it in allowedUnfreePackages<br/>(and the source's docs list the names)"]
 ```
 
-Never reach for the source's builder-level `overlays` or `homeModules`
-for something the home needs: those exist only in the source's own build.
+For a source whose homes are built by this library's builder, the
+builder's `overlays` and `homeModules` arguments arrive automatically
+([What the source's own builder call
+gives](#what-the-sources-own-builder-call-gives)). For any other source they
+exist only in the source's own build: export them.
 
 ### Example 1: a newer package set
 
@@ -1198,7 +1295,8 @@ license" error.
 ### Example 2: a custom module
 
 ```nix
-# WRONG: the module reaches only the source's own homes.
+# WRONG for a source not built with this library's builder: the module
+# reaches only the source's own homes.
 extLib.buildHomeConfigurations {
   inherit inputs system;
   homeModules = [ ./modules/greeting.nix ];
@@ -2074,6 +2172,8 @@ so it cannot silently miss one:
 | `nixpkgsLibExtensions.inputPkgs.<name>` | every input's packages, pre-selected for the host's system (read-only) |
 | `nixpkgsLibExtensions.channels.<variant>` | package set per `nixpkgs-*` input (read-only) |
 | `nixpkgsLibExtensions.hostname` | homes only: the host the home is built for -- NixOS modules read `config.networking.hostName` |
+| `nixpkgsLibExtensions.sourceOverlays` | homes only: the home builder's `overlays` argument, recorded for consumers (read-only; [What the source's own builder call gives](#what-the-sources-own-builder-call-gives)) |
+| `nixpkgsLibExtensions.sourceHomeModules` | homes only: the home builder's `homeModules` argument, recorded the same way (read-only) |
 
 A home reaches an unstable package set through `channels`, not through
 a private overlay attribute: see [Writing a home.nix that works in

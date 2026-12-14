@@ -8,15 +8,16 @@
 # `system` to build against, and nothing about `home.nix` can say what it
 # is -- `home.nix` is a MODULE, applied inside a fixed point that already
 # has a `pkgs`. This file is read and merged BEFORE that fixed point
-# exists, by the caller in hosts-args.nix, which is also where the merge
-# happens (this file has no dependency on hosts-args.nix, to avoid a
-# import cycle -- it only reads, validates shape, and validates the
-# allowlist).
+# exists, by the callers (hosts-args.nix for standalone homes, mk-system.nix
+# for system-managed ones), which share `userOverridesFor` below: the base
+# file, then the `hosts/<h>` file layered on top (a bare key replaces,
+# `extra.<key>` adds). This file has no dependency on hosts-args.nix, to
+# avoid an import cycle.
 #
-# `isSystemUser`/`isNormalUser` (below) are a SEPARATE consumer of this
-# same file, read directly by mk-system.nix rather than through
-# hosts-args.nix's `userOverridesFor` (see there): unlike the home-shaping
-# arguments above, this pair decides the user's NixOS ACCOUNT kind, which
+# `isSystemUser`/`isNormalUser` (below) are a SEPARATE consumer of the base
+# file, read by mk-system.nix and mk-home.nix for the user's NixOS ACCOUNT
+# kind: unlike the home-shaping arguments above, this pair decides the
+# account, which
 # `normalUserModule` used to infer by reading the merged
 # `config.users.users.<name>.uid` -- a cross-namespace read from inside
 # account-creation modules that once caused a genuine infinite recursion
@@ -187,6 +188,65 @@ let
     resolveAccountKind (userDefaultsPath dir) (
       readUserDefaults allowedUserDefaultsArgs false dir context
     );
+  # A bare key replaces; `extra.<key>` adds to whatever the merge
+  # produced. Lists concatenate, attrsets merge with `extra` winning a
+  # key conflict, anything else is replaced.
+  combine =
+    fnName: hostname: key: base: add:
+    if lib.isList base && lib.isList add then
+      base ++ add
+    else if lib.isAttrs base && lib.isAttrs add then
+      # recursiveUpdate, not `//`: `inputContributions` is two levels
+      # (input -> channel), so a shallow merge let
+      # `extra.inputContributions.vendor.overlays = null;` replace the
+      # whole per-input entry and silently drop a sibling
+      # `nixosModules` selection -- the wrong modules got imported with
+      # no error, because the fallback rule happens to succeed.
+      lib.recursiveUpdate base add
+    # `else add` is right for scalars (group, userModule, ...), but
+    # base and add being DIFFERENT container kinds is never a
+    # deliberate "add" -- falling through to `add` silently threw the
+    # fleet-wide base away.
+    else if lib.isList base != lib.isList add || lib.isAttrs base != lib.isAttrs add then
+      throw "${fnName}: host `${hostname}`: `extra.${key}` is a ${builtins.typeOf add} but the value it must add to is a ${builtins.typeOf base}. `extra` ADDS to the merged value (lists concatenate, attrsets merge); to replace it outright, set `${key}` directly on the host."
+    else
+      add;
+  applyExtra =
+    fnName: hostname: merged: extra:
+    lib.foldl' (
+      acc: k:
+      acc
+      // {
+        ${k} = if acc ? ${k} then combine fnName hostname k acc.${k} extra.${k} else extra.${k};
+      }
+    ) merged (lib.attrNames extra);
+
+  # The per-user override attrset, fully resolved: the base file (if any)
+  # then the `hosts/<h>` override file (if any) layered on top with the
+  # SAME semantics as above -- a bare key REPLACES, `extra.<key>` ADDS.
+  # `hostname == null` (a host-less home) reads only the base file: there
+  # is no override directory to layer, by construction.
+  userOverridesFor =
+    fnName: contextFor: baseDir: hostname:
+    layerUserOverrides fnName contextFor baseDir hostname (
+      readUserDefaults allowedUserDefaultsArgs false baseDir (contextFor hostname)
+    );
+
+  # The layering half, for a caller that already read the base file (to
+  # share ONE read with another consumer of it).
+  layerUserOverrides =
+    fnName: contextFor: baseDir: hostname: base:
+    if hostname == null || baseDir == null then
+      base
+    else
+      let
+        hostDir = baseDir + "/hosts/${hostname}";
+        hostOverrides = readUserDefaults allowedUserHostDefaultsArgs true hostDir (contextFor hostname);
+      in
+      applyExtra fnName (toString hostDir) (base // (lib.removeAttrs hostOverrides [ "extra" ])) (
+        hostOverrides.extra or { }
+      );
+
 in
 {
   inherit
@@ -201,5 +261,9 @@ in
     accountKindMessage
     resolveAccountKind
     accountKindFor
+    combine
+    applyExtra
+    layerUserOverrides
+    userOverridesFor
     ;
 }
