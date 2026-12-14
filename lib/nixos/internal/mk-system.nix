@@ -38,6 +38,8 @@ let
     sourceScopedOverlays
     recoverSpecialArgs
     recoverRecorded
+    recoveryFailures
+    recoveryFailureMessage
     recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides
@@ -375,6 +377,27 @@ in
             dropped = lib.unique (lib.concatMap (x: recoveredFor.${x}.dropped) crossing);
           });
 
+      # One warning per user and kind: something the source's home holds could
+      # not be read (registry.nix's `recoveryFailures`).
+      recoveryFailureWarnings =
+        u:
+        lib.optionals ((sourceOptionsFor u).warnDroppedContext && sourceRootFor u != null) (
+          map
+            (
+              failure:
+              recoveryFailureMessage {
+                where = "host `${hostname}`";
+                sourceRoot = sourceRootFor u;
+                inherit failure;
+              }
+            )
+            (recoveryFailures {
+              sourceRoot = sourceRootFor u;
+              username = u;
+              inherit hostname;
+            })
+        );
+
       # What is added to a user's private pkgs: the overlays of the source's
       # inputs, then its own `overlays.default` -- less whatever the host's
       # pkgs already carry (registry.nix's `sourceScopedOverlays`) -- then the
@@ -500,6 +523,7 @@ in
               lib.concatMap sourceContextWarnings systemUsersWithHome
               ++ lib.concatMap hostOwnedWarnings systemUsersWithHome
               ++ lib.concatMap recoveryWarnings systemUsersWithHome
+              ++ lib.concatMap recoveryFailureWarnings systemUsersWithHome
             );
             home-manager = {
               # the system's package set, not a second nixpkgs eval;

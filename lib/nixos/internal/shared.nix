@@ -48,6 +48,8 @@
     sourceScopedOverlays
     recoverSpecialArgs
     recoverRecorded
+    recoveryFailures
+    recoveryFailureMessage
     recordedUse
     recoveryWarningMessage
     wrapModuleWithOverrides

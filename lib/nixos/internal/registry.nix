@@ -829,7 +829,13 @@ let
             lib.optional (hostname != null) "${username}@${hostname}" ++ [ username ]
           );
     in
-    if name == null then null else { home = homes.${name}; };
+    if name == null then
+      null
+    else
+      {
+        home = homes.${name};
+        inherit name;
+      };
 
   recoverSpecialArgs =
     {
@@ -874,6 +880,15 @@ let
   # `config` blindly would turn "no record" into an evaluation error. The
   # same home value the specialArgs recovery reads, so it is evaluated once.
   recoverRecorded =
+    args:
+    let
+      r = readRecord args;
+    in
+    if r.status == "ok" then r.value else null;
+
+  # `none`: no such home or one built by an older library (no record option);
+  # `failed`: it declares the option but reading it threw; `ok`: `value`.
+  readRecord =
     {
       sourceRoot,
       username,
@@ -911,7 +926,61 @@ let
         )
       );
     in
-    if declared.success && declared.value && read.success then read.value else null;
+    if !declared.success then
+      { status = "failed"; }
+    else if !declared.value then
+      { status = "none"; }
+    else if read.success then
+      {
+        status = "ok";
+        value = read.value;
+      }
+    else
+      { status = "failed"; };
+
+  # What could not be read from the source's home for this user, as
+  # `{ what; home; }` entries (`what`: "specialArgs" or "record"); `[ ]` when
+  # all that exists was read. Reading is guarded by `tryEval`, which cannot
+  # show the throw's message, so this is the only trace of the failure (an
+  # infinite recursion is not caught at all and aborts the evaluation).
+  recoveryFailures =
+    {
+      sourceRoot,
+      username,
+      hostname,
+    }:
+    let
+      found = sourceHomeFor { inherit sourceRoot username hostname; };
+      specialArgsProbe = builtins.tryEval (
+        let
+          a = found.home._module.specialArgs;
+        in
+        builtins.seq (builtins.attrNames a) true
+      );
+    in
+    lib.optionals (found != null) (
+      lib.optional (!specialArgsProbe.success) {
+        what = "specialArgs";
+        home = found.name;
+      }
+      ++ lib.optional ((readRecord { inherit sourceRoot username hostname; }).status == "failed") {
+        what = "record";
+        home = found.name;
+      }
+    );
+
+  recoveryFailureMessage =
+    {
+      where,
+      sourceRoot,
+      failure,
+    }:
+    "nixpkgs-lib-extensions: ${where}: ${
+      if failure.what == "specialArgs" then
+        "the specialArgs"
+      else
+        "the record of its builder arguments (overlays, homeModules)"
+    } of loginFlakeRef source `${toString sourceRoot.outPath}` could not be recovered: reading its `homeConfigurations.${failure.home}` threw, so its users get none from it (a missing-argument error may follow). The error itself cannot be shown from here; evaluate that home in the source to see it. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
   recoveryWarningMessage =
     {
@@ -1043,6 +1112,8 @@ in
     sourceScopedOverlays
     recoverSpecialArgs
     recoverRecorded
+    recoveryFailures
+    recoveryFailureMessage
     recordedUse
     recoveryWarningMessage
     retiredOutputWarningMessage

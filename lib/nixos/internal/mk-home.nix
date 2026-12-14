@@ -22,6 +22,8 @@ let
     sourceScopedOverlays
     recoverSpecialArgs
     recoverRecorded
+    recoveryFailures
+    recoveryFailureMessage
     recordedUse
     recoveryWarningMessage
     retiredOutputWarningMessage
@@ -180,6 +182,19 @@ in
             inherit (recovered) sourceSystem dropped;
             inherit system;
           })
+        ++ lib.optionals (sourceRoot != null && sourceOptions.warnDroppedContext) (
+          map
+            (
+              failure:
+              recoveryFailureMessage {
+                where = "home `${username}`";
+                inherit sourceRoot failure;
+              }
+            )
+            (recoveryFailures {
+              inherit sourceRoot username hostname;
+            })
+        )
         ++
           lib.optional (sourceRoot != null && sourceOptions.retiredOutput && sourceOptions.warnDroppedContext)
             (retiredOutputWarningMessage {

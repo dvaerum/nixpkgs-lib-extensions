@@ -426,7 +426,7 @@ Per-source keys of the wrapper `{ source; ... }` form of `loginFlakeRef`
 |---|---|---|
 | `allowNixosConfig` | `false` | import the source's `configuration.nix` files ([above](#where-the-tree-is-read-from)) |
 | `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the overlays of the source's inputs and its own `overlays.default` apply to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when there is nothing to apply). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
-| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, the cross-system specialArgs warning and the retired-output warning below |
+| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, the cross-system specialArgs warning, the unreadable-home warning and the retired-output warning below |
 | `inputContributions` | `{ }` | narrows what the source's inputs and its own outputs (`self`) contribute: [Selecting what an input contributes](#selecting-what-an-input-contributes) |
 
 ```nix
@@ -582,6 +582,12 @@ publishing:
   exists only in the source's own flake is not recovered, and the set
   cannot be chosen or overridden from the consumer's side. `_defaults.nix`
   function files never receive `specialArgs`, published or recovered.
+- **A home that cannot be read:** if reading the source's home throws, nothing
+  is recovered (its users then miss the arguments) and one warning names the
+  source and home. The error message itself cannot be shown from the
+  consumer's side; evaluate that home in the source. An infinite recursion
+  aborts the evaluation. The warning also covers the [record of the source's
+  builder arguments](#what-a-source-flake-brings).
 
 ### Which input modules a home gets
 
