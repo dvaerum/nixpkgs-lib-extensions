@@ -737,6 +737,8 @@ let
     in
     {
       overlays = fromInputs ++ own;
+      # the two halves, for a message naming which of them applies
+      inherit fromInputs own;
       recordedUsed = use.overlays;
     };
 

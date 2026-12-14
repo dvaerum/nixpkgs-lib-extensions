@@ -132,7 +132,8 @@ let
   is = want: got: if got == want then true else "expected `${want}`, got `${got}`";
   hostOwnedWarnings =
     h: lib.filter (lib.hasInfix "which a system-managed home cannot apply") h.config.warnings;
-  sharedWarnings = h: lib.filter (lib.hasInfix "overlays of the source's inputs") h.config.warnings;
+  sharedWarnings =
+    h: lib.filter (lib.hasInfix "comes from a loginFlakeRef source whose overlays") h.config.warnings;
 in
 {
   # -- homeModules ------------------------------------------------------------
@@ -363,7 +364,9 @@ in
     && (vars h "ua").UO_MODULE == "yes"
     && (vars h "ua").UO_ARG == "from-defaults"
     && lib.length (sharedWarnings h) == 1
-    && lib.hasInfix "users/ua/_defaults.nix" (lib.head (sharedWarnings h));
+    && lib.hasInfix "users/ua/_defaults.nix" (lib.head (sharedWarnings h))
+    # only the user's own overlays apply here, so only they are named
+    && !(lib.hasInfix "overlays of the source's inputs" (lib.head (sharedWarnings h)));
 
   uds-shared-mode-consumer-tree-user-warns-about-its-own-overlays =
     let

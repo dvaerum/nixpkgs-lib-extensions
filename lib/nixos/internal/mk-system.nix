@@ -379,38 +379,49 @@ in
       # inputs, then its own `overlays.default` -- less whatever the host's
       # pkgs already carry (registry.nix's `sourceScopedOverlays`) -- then the
       # user's own `_defaults.nix` overlays.
-      ownOverlaysFor =
+      scopedFor =
+        u:
+        sourceScopedOverlays {
+          sourceRoot = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
+          recorded = recordedFor u;
+          inherit (sourceOptionsFor u) inputContributions;
+          consumerInputs = inputs;
+          consumerContributions = args.inputContributions or { };
+        };
+      # the user's own `_defaults.nix` overlays, last: the user wins -- unless
+      # the record applies, which already holds them
+      defaultsOverlaysFor =
+        u: lib.optionals (!(scopedFor u).recordedUsed) ((userOverridesFor u).overlays or [ ]);
+      ownOverlaysFor = u: (scopedFor u).overlays ++ defaultsOverlaysFor u;
+
+      # `shared` mode: the overlays of a source's user reach it nowhere, unless
+      # the host's pkgs already carry their attribute names. The warning names
+      # only the kinds of overlay that are really dropped for this user.
+      sharedDroppedKinds =
         u:
         let
-          scoped = sourceScopedOverlays {
-            sourceRoot = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
-            recorded = recordedFor u;
-            inherit (sourceOptionsFor u) inputContributions;
-            consumerInputs = inputs;
-            consumerContributions = args.inputContributions or { };
-          };
+          scoped = scopedFor u;
+          dropped = overlays: lib.filter (o: !(overlayProvided o)) overlays != [ ];
         in
-        scoped.overlays
-        # the user's own `_defaults.nix` overlays, last: the user wins -- unless
-        # the record applies, which already holds them
-        ++ lib.optionals (!scoped.recordedUsed) ((userOverridesFor u).overlays or [ ]);
-
-      # `shared` mode: the source's `overlays.default` and its inputs' overlays
-      # reach this home nowhere, unless the host's pkgs already carry its attribute names.
+        lib.optional (dropped scoped.fromInputs) "the overlays of the source's inputs"
+        ++ lib.optional (dropped scoped.own) (
+          if scoped.recordedUsed then
+            "the overlays recorded from the source's own builder call"
+          else
+            "its standard output `overlays.default`"
+        )
+        ++ lib.optional (dropped (defaultsOverlaysFor u)) "the overlays set in users/${u}/_defaults.nix";
       sourceContextWarnings =
         u:
-        lib.optional
-          (
-            (sourceOptionsFor u).warnDroppedContext
-            && modeFor u == "shared"
-            && lib.filter (o: !(overlayProvided o)) (ownOverlaysFor u) != [ ]
-          )
-          (
-            if sourceRootFor u == null then
-              sharedUserOverlaysMessage u
-            else
-              "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- its standard output `overlays.default`, the overlays of the source's inputs and the overlays set in users/${u}/_defaults.nix, or recorded from the source's own builder call -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\")."
-          );
+        let
+          kinds = sharedDroppedKinds u;
+        in
+        lib.optional ((sourceOptionsFor u).warnDroppedContext && modeFor u == "shared" && kinds != [ ]) (
+          if sourceRootFor u == null then
+            sharedUserOverlaysMessage u
+          else
+            "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- ${lib.concatStringsSep ", " kinds} -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\")."
+        );
 
       # The same case for a user of the consumer's own tree: only its own
       # `_defaults.nix` overlays are at stake, and there is no wrapper to
