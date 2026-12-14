@@ -256,11 +256,11 @@ same way everywhere:
 | Key | Standalone home (consumer-built) | System-managed home (host) |
 |---|---|---|
 | `homeModules` | applied | applied to that user only, after the modules of the source and its inputs |
-| `overlays` | applied | applied to that user's private `pkgs`, after the overlays of the source and its inputs (`loginContextMode = "scoped"`; with `"shared"` not applied, with a warning); a user with no overlays anywhere gets no private `pkgs` |
+| `overlays` | applied | applied to that user's private `pkgs`, after the overlays of the source and its inputs (`sourceOverlayMode = "scoped"`; with `"shared"` not applied, with a warning); a user with no overlays anywhere gets no private `pkgs` |
 | `specialArgs` | applied | merged over the source's recovered ones for that user (the user's value wins), usable inside `imports`; the library's reserved names throw |
 | `isSystemUser`, `isNormalUser` | only feed `nixpkgsLibExtensions.systemUsers`/`normalUsers` | decide the user's NixOS account (base file only) |
 | `tags`, `homeAutoUpgrade`, `homeAutoUpgradeFlakeRef` | applied | no effect: the host's `tags` reach every home, and a system-managed home never gets an auto-upgrade timer |
-| `system`, `nixpkgsConfig`, `allowedUnfreePackages`, `permittedInsecurePackages` | applied (`system` disagreeing with a declared host throws, naming both) | **host-owned, not applied**: a source user's file that sets one warns once per user ([Unfree packages: the host decides](#unfree-packages-the-host-decides)); `warnDroppedContext = false` in the source's wrapper silences it. A user of the consumer's own tree is not warned |
+| `system`, `nixpkgsConfig`, `allowedUnfreePackages`, `permittedInsecurePackages` | applied (`system` disagreeing with a declared host throws, naming both) | **host-owned, not applied**: a source user's file that sets one warns once per user ([Unfree packages: the host decides](#unfree-packages-the-host-decides)); `warnDroppedFromSource = false` in the source's wrapper silences it. A user of the consumer's own tree is not warned |
 
 When the source built that user's home with this library's builder, the
 `overlays` and `homeModules` it was built with -- this file's included -- are
@@ -425,16 +425,18 @@ Per-source keys of the wrapper `{ source; ... }` form of `loginFlakeRef`
 | Key | Default | Meaning |
 |---|---|---|
 | `allowNixosConfig` | `false` | import the source's `configuration.nix` files ([above](#where-the-tree-is-read-from)) |
-| `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the overlays of the source's inputs and its own `overlays.default` apply to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when there is nothing to apply). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
-| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, the cross-system specialArgs warning, the unreadable-home warning and the retired-output warning below |
+| `sourceOverlayMode` | the host's (`"scoped"`) | `"scoped"`: the overlays of the source's inputs and its own `overlays.default` apply to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when there is nothing to apply). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
+| `warnDroppedFromSource` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, the cross-system specialArgs warning, the unreadable-home warning and the retired-output warning below |
 | `inputContributions` | `{ }` | narrows what the source's inputs and its own outputs (`self`) contribute: [Selecting what an input contributes](#selecting-what-an-input-contributes) |
+
+`loginContextMode` and `warnDroppedContext` were renamed to `sourceOverlayMode` and `warnDroppedFromSource`.
 
 ```nix
 loginFlakeRef = [
   {
     source = inputs.home-manager-config;
     allowNixosConfig = true;
-    loginContextMode = "shared";
+    sourceOverlayMode = "shared";
     inputContributions.self.overlays = null; # not the source's own overlay
     inputContributions.nur.overlays = null; # nor this input's overlays
   }
@@ -473,7 +475,7 @@ flowchart TD
     B -->|"path / string"| C["consumer's context unchanged"]
     B -->|"flake value"| D{"which build?"}
     D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath and inputs, recovered<br/>specialArgs, input modules of ITS inputs (home.nix only),<br/>the modules its builder was given (else its homeModules.default),<br/>then the user's own _defaults.nix homeModules / specialArgs"]
-    E --> H{"loginContextMode"}
+    E --> H{"sourceOverlayMode"}
     H -->|"scoped (default)"| I["overlays of ITS inputs, the overlays its builder was given<br/>(else its overlays.default), then the user's own<br/>_defaults.nix overlays, on a private pkgs"]
     H -->|shared| J["overlay not applied,<br/>warning"]
     D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, inputs, specialArgs,<br/>modules, overlay"]
@@ -520,7 +522,7 @@ the homes it builds itself.
 
 The output `nixpkgsLibExtensionsLoginContext` is **no longer read**.
 A source that still exports it gets one evaluation warning per source and
-host (`warnDroppedContext = false` silences it); the output has no effect.
+host (`warnDroppedFromSource = false` silences it); the output has no effect.
 Every key it carried:
 
 | Old key | Now |
@@ -574,7 +576,7 @@ publishing:
   with an `outPath` that is not a derivation, such as a flake input, is
   kept and not searched), and one warning per source and host names the
   source, both systems and the dropped arguments
-  (`warnDroppedContext = false;` in the source's wrapper silences it).
+  (`warnDroppedFromSource = false;` in the source's wrapper silences it).
   Functions and plain data are kept. With equal systems nothing is dropped
   and nothing is warned.
 - **Cost:** about 0.7 s per source on the real home-manager-config (the
@@ -681,7 +683,7 @@ Where they sit, and what wins:
 - **Values come from the source's build:** recorded overlays and modules are
   the source's own values, so what they capture (its pinned inputs, for
   example a `nixpkgs-unstable` input) is the source's, not the consumer's.
-- **`loginContextMode = "shared"`:** recorded overlays are not applied and the
+- **`sourceOverlayMode = "shared"`:** recorded overlays are not applied and the
   warning names them; recorded modules still apply.
 - **No record:** a hand-rolled home (`homeManagerConfiguration` directly), no
   `homeConfigurations`, or a source built by an older library version falls
@@ -712,11 +714,11 @@ as any input; the consumer narrows them with the source wrapper's
 - `homeModules.default` joins each of the source's users' module list.
 - `overlays.default` is applied, after the overlays of the source's
   inputs ([below](#the-overlays-of-a-sources-inputs)), on a `pkgs` private
-  to each of the source's users' homes (`loginContextMode = "scoped"`, the default);
+  to each of the source's users' homes (`sourceOverlayMode = "scoped"`, the default);
   the host's `pkgs`, and every other home, are untouched, and a source
   without overlays costs no extra nixpkgs evaluation. With
-  `loginContextMode = "shared"` it is not applied and the build warns
-  (`warnDroppedContext` silences it).
+  `sourceOverlayMode = "shared"` it is not applied and the build warns
+  (`warnDroppedFromSource` silences it).
 - A source that exports several `homeModules`/`overlays` entries and no
   `default` makes the collector throw for its users, as it does for any
   input; name the entry or switch it off in the wrapper's
@@ -762,7 +764,7 @@ the source's own is applied on top.)
 
 A source user's private `pkgs` gets the overlays of the source's **own
 inputs**, the way its home gets those inputs' modules (strictly per
-origin). In `loginContextMode = "scoped"` (the default) each such home's
+origin). In `sourceOverlayMode = "scoped"` (the default) each such home's
 `pkgs` is the host's plus ONE `appendOverlays` holding, in this order:
 the overlays collected from the source's inputs, then the source's own
 `overlays.default` last (so the source can override what its inputs
@@ -796,10 +798,10 @@ When the consumer has the same input too:
 | same name, other `outPath` | the source's copy is applied on top for that source's users; the host's `pkgs` and the consumer's users are unchanged |
 | none | applied, for that source's users only |
 
-With `loginContextMode = "shared"` none of this is applied, and the build
+With `sourceOverlayMode = "shared"` none of this is applied, and the build
 warns naming the source's inputs' overlays and its own `overlays.default`
 (quiet when the host's `pkgs` already carry every attribute they add;
-`warnDroppedContext = false` silences it). A path or string source, or a
+`warnDroppedFromSource = false` silences it). A path or string source, or a
 flake value without `inputs`, gets nothing here. A consumer-built
 standalone home applies the same list on the consumer's `pkgs`.
 
@@ -1339,7 +1341,7 @@ NixOS modules are never collected.
 ### How the failure shows up
 
 When an argument is dropped the home fails to evaluate, on the
-consumer-built builds only. With `loginContextMode = "shared"` the build
+consumer-built builds only. With `sourceOverlayMode = "shared"` the build
 also warns, before the error, that the source's `overlays.default` was
 dropped for which user:
 

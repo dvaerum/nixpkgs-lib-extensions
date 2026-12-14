@@ -1,4 +1,4 @@
-# In `loginContextMode = "shared"` a source user's overlays are not applied,
+# In `sourceOverlayMode = "shared"` a source user's overlays are not applied,
 # and the warning says so: it names only the kinds of overlay that were really
 # dropped for that user (the source's standard output `overlays.default`, the
 # overlays of the source's inputs, the user's own `_defaults.nix`, or those
@@ -63,7 +63,7 @@ let
         hostname = "swk-host";
         rootPath = consumerDir;
         loginHomes = [ ];
-        loginContextMode = "shared";
+        sourceOverlayMode = "shared";
         traceDiscoveredUsers = false;
       }).config.warnings
     );

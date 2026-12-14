@@ -54,7 +54,7 @@ let
         specialArgs = hostSpecialArgs;
       }
       // lib.optionalAttrs (loginFlakeRef != null) { inherit loginFlakeRef; }
-      // lib.optionalAttrs (mode != null) { loginContextMode = mode; }
+      // lib.optionalAttrs (mode != null) { sourceOverlayMode = mode; }
     );
 
   standalone =

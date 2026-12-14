@@ -4,7 +4,7 @@
 # later as an unrelated missing-argument error; now one warning says that the
 # recovery failed and for which source and user. A throw's message is not
 # readable under `tryEval`, so the warning says so. Silenced with
-# `warnDroppedContext = false;`. Fixture: tree-swk-source (pa, pd).
+# `warnDroppedFromSource = false;`. Fixture: tree-swk-source (pa, pd).
 {
   lib,
   myLib,
@@ -86,7 +86,7 @@ in
   rfw-warning-is-silenced-per-source =
     warnings {
       source = source { pa = brokenSpecialArgs; };
-      warnDroppedContext = false;
+      warnDroppedFromSource = false;
     } == [ ];
 
   rfw-healthy-home-no-warning =

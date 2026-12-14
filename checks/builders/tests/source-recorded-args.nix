@@ -317,7 +317,7 @@ in
             overlays = [ recordedOverlay ];
             homeModules = [ recordedModule ];
           };
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
         users = [ "ub" ];
       };

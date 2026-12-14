@@ -42,7 +42,11 @@
     discoverHostsForUser
     resolveUsers
     loginFlakeRefSources
-    checkLoginContextMode
+    checkSourceOverlayMode
+    invalidSourceOverlayModeMessage
+    unknownWrapperKeysMessage
+    renameHint
+    retiredOutputWarningMessage
     contextInputsAndRootPathFor
     sourceHomeModules
     sourceScopedOverlays

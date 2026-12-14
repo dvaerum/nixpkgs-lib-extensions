@@ -71,7 +71,7 @@ let
         traceDiscoveredUsers = false;
         homeModules = [ probeModule ];
       }
-      // lib.optionalAttrs (mode != null) { loginContextMode = mode; }
+      // lib.optionalAttrs (mode != null) { sourceOverlayMode = mode; }
       // extra;
     in
     # a probe shares one core, so one that changes a core input (`inputs`,
@@ -284,8 +284,8 @@ in
       "`uses-channel`"
       "Writing a home.nix that works in every mechanism"
       "What a source flake brings"
-      "loginContextMode"
-      "warnDroppedContext"
+      "sourceOverlayMode"
+      "warnDroppedFromSource"
     ];
 
   lcs-shared-quiet-when-overlay-attributes-already-in-host-pkgs-without-forcing-them = quiet (host {
@@ -303,7 +303,7 @@ in
   lcs-shared-overlay-warning-silenced-per-source = quiet (host {
     source = mkSource {
       outputs.overlays.default = scopedOverlay;
-      wrapper.warnDroppedContext = false;
+      wrapper.warnDroppedFromSource = false;
     };
     mode = "shared";
   });
@@ -332,11 +332,11 @@ in
     let
       scopedSource = mkSource {
         outputs.overlays.default = scopedOverlay;
-        wrapper.loginContextMode = "scoped";
+        wrapper.sourceOverlayMode = "scoped";
       };
       sharedSource = mkSource {
         outputs.overlays.default = scopedOverlay;
-        wrapper.loginContextMode = "shared";
+        wrapper.sourceOverlayMode = "shared";
       };
     in
     probeOf (host {
@@ -358,7 +358,7 @@ in
       (host {
         source = mkSource {
           outputs.homeModules.default = greetingModule;
-          wrapper.loginContextMode = "bogus";
+          wrapper.sourceOverlayMode = "bogus";
         };
       }).config.warnings
     ).success;
@@ -368,7 +368,7 @@ in
       (host {
         source = mkSource {
           outputs.homeModules.default = greetingModule;
-          wrapper.loginContextModes = "scoped";
+          wrapper.sourceOverlayModes = "scoped";
         };
       }).config.warnings
     ).success;
@@ -425,13 +425,13 @@ in
     let
       a = mkSource {
         outputs.homeModules.default = greetingModule;
-        wrapper.loginContextMode = "shared";
+        wrapper.sourceOverlayMode = "shared";
       };
       b = mkSource {
         outputs.overlays.default = scopedOverlay;
         wrapper = {
-          loginContextMode = "scoped";
-          warnDroppedContext = false;
+          sourceOverlayMode = "scoped";
+          warnDroppedFromSource = false;
         };
       };
       throws =
@@ -451,7 +451,7 @@ in
 
   # Warnings describe system-managed homes only: a loginHomes user is
   # built standalone at first login, so its source's keys never warn,
-  # whatever the per-source mode or `warnDroppedContext`.
+  # whatever the per-source mode or `warnDroppedFromSource`.
   lcs-loginhomes-user-gets-no-context-warning =
     let
       outputs.overlays.default = scopedOverlay;
@@ -466,7 +466,7 @@ in
       mixed = ctxWarnings (host {
         source = mkSource {
           inherit outputs;
-          wrapper.loginContextMode = "shared";
+          wrapper.sourceOverlayMode = "shared";
         };
         single = true;
         users = [
@@ -476,16 +476,16 @@ in
         extra.loginHomes = [ "uses-greeting" ];
       });
     in
-    warns { loginContextMode = "shared"; } == [ ]
+    warns { sourceOverlayMode = "shared"; } == [ ]
     &&
       warns {
-        loginContextMode = "shared";
-        warnDroppedContext = true;
+        sourceOverlayMode = "shared";
+        warnDroppedFromSource = true;
       } == [ ]
     &&
       warns {
-        loginContextMode = "shared";
-        warnDroppedContext = false;
+        sourceOverlayMode = "shared";
+        warnDroppedFromSource = false;
       } == [ ]
     && lib.length mixed == 1
     && lib.hasInfix "home of `uses-channel`" (lib.head mixed)

@@ -238,7 +238,7 @@ in
     : - `null` (default): nothing extra -- `rootPath` alone.
     : - a LIST: `rootPath`'s tree PLUS every entry, each either a bare
     :   flake ref/path or `{ source; allowNixosConfig ? false;
-    :   loginContextMode ? null; warnDroppedContext ? true;
+    :   sourceOverlayMode ? null; warnDroppedFromSource ? true;
     :   inputContributions ? { }; }`.
     : - anything else (a bare ref, or the same wrapper): REPLACES
     :   `rootPath` outright -- the pre-existing single-source form,
@@ -264,7 +264,7 @@ in
     : `homeConfigurations`, the home modules of its own `inputs`, and its
     : `homeModules.default`/`overlays.default` outputs and the overlays of
     : its own `inputs` (inputs' first, its own last, on a per-home `pkgs`,
-    : per `loginContextMode`; one the host already carries is not applied
+    : per `sourceOverlayMode`; one the host already carries is not applied
     : again). A source whose homes are built by this library's builder
     : needs no exported outputs: the `overlays` and `homeModules` it passed
     : to its builder are recorded in each home
@@ -273,8 +273,8 @@ in
     : with no record (hand-rolled, or built by an older library) falls back
     : to the exported outputs. Each home gets the input modules of its own origin only.
     : Unfree permission stays the HOST's `allowedUnfreePackages`. A system-managed home always keeps
-    : the HOST's own `nixpkgs`. The per-source wrapper keys: `loginContextMode`
-    : (a host argument too, the wrapper's wins), `warnDroppedContext = false`
+    : the HOST's own `nixpkgs`. The per-source wrapper keys: `sourceOverlayMode`
+    : (a host argument too, the wrapper's wins), `warnDroppedFromSource = false`
     : (silences the warnings about that source) and `inputContributions`
     : (narrows what the source's inputs and own outputs contribute; the
     : same schema as the builder argument). An unknown wrapper key throws.
@@ -318,12 +318,12 @@ in
     : getting a new store path either way), or `"every-login"`
     : (unconditional). Irrelevant without `loginHomes` users.
 
-    loginContextMode
+    sourceOverlayMode
     : What a `loginFlakeRef` source's overlays (its own `overlays.default`
     : and the overlays of its `inputs`) do for its SYSTEM-managed homes:
     : `"scoped"` (default) applies them to that source's users' homes only,
     : `"shared"` applies nothing and warns.
-    : The per-source `loginContextMode` in the `loginFlakeRef` wrapper wins
+    : The per-source `sourceOverlayMode` in the `loginFlakeRef` wrapper wins
     : over this. Any other value throws. See `loginFlakeRef`.
 
     systemAutoUpgrade
@@ -372,11 +372,11 @@ in
     : `buildConfigurations`) applies them all; a SYSTEM-managed home (this
     : builder) applies the user's `homeModules` (after the source-level
     : ones), `overlays` (last on that user's private `pkgs`; not in
-    : `loginContextMode = "shared"`) and `specialArgs` (over the recovered
+    : `sourceOverlayMode = "shared"`) and `specialArgs` (over the recovered
     : ones) for that user only, ignores `tags`/`homeAutoUpgrade*`, and for
     : the host-owned keys `system`, `nixpkgsConfig`,
     : `allowedUnfreePackages` and `permittedInsecurePackages` warns once per
-    : source user (`warnDroppedContext = false` silences it): the host
+    : source user (`warnDroppedFromSource = false` silences it): the host
     : decides those. Either an attrset or a function receiving `{ inputs,
     : rootPath, extLib, lib, username, hostname, ... }` (`lib` is
     : nixpkgs' PLAIN lib here, not the module lib -- it has none of this

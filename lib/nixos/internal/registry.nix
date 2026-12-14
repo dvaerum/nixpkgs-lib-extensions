@@ -297,13 +297,13 @@ let
       # A real flake input always has an `outPath`; a typo'd wrapper key
       # must not be silently ignored, but such a flake must not throw.
       if unknown != [ ] && !(value ? outPath) then
-        throw "nixpkgs-lib-extensions: loginFlakeRef: unknown key(s) ${lib.concatStringsSep ", " unknown} in a `{ source; ... }` wrapper (typo?). Accepted: ${lib.concatStringsSep ", " wrapperKeys}."
+        throw (unknownWrapperKeysMessage unknown)
       else
         {
           source = value.source;
           trusted = value.allowNixosConfig or false;
-          loginContextMode = value.loginContextMode or null;
-          warnDroppedContext = value.warnDroppedContext or true;
+          sourceOverlayMode = value.sourceOverlayMode or null;
+          warnDroppedFromSource = value.warnDroppedFromSource or true;
           inputContributions = value.inputContributions or { };
           isRootPath = false;
         }
@@ -311,35 +311,53 @@ let
       {
         source = value;
         trusted = false;
-        loginContextMode = null;
-        warnDroppedContext = true;
+        sourceOverlayMode = null;
+        warnDroppedFromSource = true;
         inputContributions = { };
         isRootPath = false;
       };
 
+  # Names that were renamed, old -> new. An unknown-name error for one of them
+  # says so, so nobody is left guessing why a key that used to work is rejected.
+  renamedNames = {
+    loginContextMode = "sourceOverlayMode";
+    warnDroppedContext = "warnDroppedFromSource";
+  };
+  renameHint =
+    name:
+    lib.optionalString (renamedNames ? ${name}) " `${name}` was renamed to `${renamedNames.${name}}`.";
+
   wrapperKeys = [
     "source"
     "allowNixosConfig"
-    "loginContextMode"
-    "warnDroppedContext"
+    "sourceOverlayMode"
+    "warnDroppedFromSource"
     "inputContributions"
   ];
 
-  loginContextModes = [
+  unknownWrapperKeysMessage =
+    unknown:
+    "nixpkgs-lib-extensions: loginFlakeRef: unknown key(s) ${lib.concatStringsSep ", " unknown} in a `{ source; ... }` wrapper (typo?).${lib.concatMapStrings renameHint unknown} Accepted: ${lib.concatStringsSep ", " wrapperKeys}.";
+
+  sourceOverlayModes = [
     "scoped"
     "shared"
   ];
 
-  # `null` (a per-source "not set") passes through; anything else must be
-  # a mode. `where` names the place in the message.
-  checkLoginContextMode =
+  invalidSourceOverlayModeMessage =
     where: mode:
-    if mode == null || lib.elem mode loginContextModes then
+    "nixpkgs-lib-extensions: ${where}: sourceOverlayMode must be one of ${
+      lib.concatMapStringsSep ", " (m: ''"${m}"'') sourceOverlayModes
+    } -- got `${toString mode}`.";
+
+  # `null` (a per-source "not set") passes through; anything else must be
+  # a mode. `where` names the place in the message, `key` the name used.
+  checkSourceOverlayMode =
+    where: mode:
+    if mode == null || lib.elem mode sourceOverlayModes then
       mode
     else
-      throw "nixpkgs-lib-extensions: ${where}: loginContextMode must be one of ${
-        lib.concatMapStringsSep ", " (m: ''"${m}"'') loginContextModes
-      } -- got `${toString mode}`.";
+      throw (invalidSourceOverlayModeMessage where mode);
 
   # `isRootPath = true` marks the ONE entry that is the consumer's own
   # identity, never a foreign source: it is not probed for the retired
@@ -401,8 +419,8 @@ let
         {
           source,
           trusted,
-          loginContextMode ? null,
-          warnDroppedContext ? true,
+          sourceOverlayMode ? null,
+          warnDroppedFromSource ? true,
           inputContributions ? { },
           isRootPath ? false,
         }:
@@ -415,8 +433,8 @@ let
             discovered = { };
             inherit
               trusted
-              loginContextMode
-              warnDroppedContext
+              sourceOverlayMode
+              warnDroppedFromSource
               inputContributions
               ;
             usersDir = null;
@@ -438,8 +456,8 @@ let
             inherit
               discovered
               trusted
-              loginContextMode
-              warnDroppedContext
+              sourceOverlayMode
+              warnDroppedFromSource
               inputContributions
               ;
             usersDir = if usersDirProbe.success then usersDirProbe.value else null;
@@ -478,8 +496,8 @@ let
           acc: s:
           acc
           // (lib.genAttrs (lib.attrNames s.discovered) (_: {
-            loginContextMode = checkLoginContextMode "loginFlakeRef source ${toString s.usersDir}" s.loginContextMode;
-            inherit (s) warnDroppedContext inputContributions retiredOutput;
+            sourceOverlayMode = checkSourceOverlayMode "loginFlakeRef source ${toString s.usersDir}" s.sourceOverlayMode;
+            inherit (s) warnDroppedFromSource inputContributions retiredOutput;
           }))
         ) { } scanned;
         result = {
@@ -534,8 +552,8 @@ let
   sourceOptionsForUser =
     userSourceOptions: username:
     userSourceOptions.${username} or {
-      loginContextMode = null;
-      warnDroppedContext = true;
+      sourceOverlayMode = null;
+      warnDroppedFromSource = true;
       inputContributions = { };
       retiredOutput = false;
     };
@@ -980,7 +998,7 @@ let
         "the specialArgs"
       else
         "the record of its builder arguments (overlays, homeModules)"
-    } of loginFlakeRef source `${toString sourceRoot.outPath}` could not be recovered: reading its `homeConfigurations.${failure.home}` threw, so its users get none from it (a missing-argument error may follow). The error itself cannot be shown from here; evaluate that home in the source to see it. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
+    } of loginFlakeRef source `${toString sourceRoot.outPath}` could not be recovered: reading its `homeConfigurations.${failure.home}` threw, so its users get none from it (a missing-argument error may follow). The error itself cannot be shown from here; evaluate that home in the source to see it. Silence with `warnDroppedFromSource = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
   recoveryWarningMessage =
     {
@@ -992,14 +1010,14 @@ let
     }:
     "nixpkgs-lib-extensions: ${where}: the specialArgs recovered from loginFlakeRef source `${toString sourceRoot.outPath}` come from a home built for `${sourceSystem}`, but this build is for `${system}`: derivation-valued argument(s) ${
       if dropped == [ ] then "(none)" else lib.concatMapStringsSep ", " (d: "`${d}`") dropped
-    } were dropped, plain data was kept. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
+    } were dropped, plain data was kept. Silence with `warnDroppedFromSource = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
   # The one warning for a source that still exports the retired
   # `nixpkgsLibExtensionsLoginContext` output. A static table: the output's
   # contents are never evaluated.
   retiredOutputWarningMessage =
     { where, sourceRoot }:
-    "nixpkgs-lib-extensions: ${where}: loginFlakeRef source `${toString sourceRoot.outPath}` still exports `nixpkgsLibExtensionsLoginContext`, which is no longer read. Automatic replacements: `rootPath` (the source's own tree), `inputs` (its modules and overlays, and as a module argument of its files: the source's own `inputs` plus `self`), `specialArgs` (recovered from its `homeConfigurations`), `homeModules`/`overlays` (its `homeModules.default`/`overlays.default` outputs), `inputContributions` (a key of the `{ source; ... }` wrapper). No replacement: the core keys `nixpkgs`, `system`, `homeManager`, `patches`, `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` and `overlays` for a standalone home built by the consumer. See docs/getting-started.md, \"What a source flake brings\". Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
+    "nixpkgs-lib-extensions: ${where}: loginFlakeRef source `${toString sourceRoot.outPath}` still exports `nixpkgsLibExtensionsLoginContext`, which is no longer read. Automatic replacements: `rootPath` (the source's own tree), `inputs` (its modules and overlays, and as a module argument of its files: the source's own `inputs` plus `self`), `specialArgs` (recovered from its `homeConfigurations`), `homeModules`/`overlays` (its `homeModules.default`/`overlays.default` outputs), `inputContributions` (a key of the `{ source; ... }` wrapper). No replacement: the core keys `nixpkgs`, `system`, `homeManager`, `patches`, `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` and `overlays` for a standalone home built by the consumer. See docs/getting-started.md, \"What a source flake brings\". Silence with `warnDroppedFromSource = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
 
   # What is spliced into a source user's files: the source's `rootPath`/`inputs`
   # and recovered specialArgs, then the user's own `_defaults.nix` `specialArgs`
@@ -1106,7 +1124,10 @@ in
     sourceRootForUser
     sourceOptionsForUser
     sourceFileArgs
-    checkLoginContextMode
+    checkSourceOverlayMode
+    invalidSourceOverlayModeMessage
+    unknownWrapperKeysMessage
+    renameHint
     contextInputsAndRootPathFor
     sourceHomeModules
     sourceScopedOverlays

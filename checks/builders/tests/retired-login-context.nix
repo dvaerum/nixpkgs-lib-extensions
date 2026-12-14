@@ -1,7 +1,7 @@
 # A source flake that still exports `nixpkgsLibExtensionsLoginContext` has it
 # IGNORED: nothing it carries changes `rootPath`, the collected input modules,
 # `specialArgs`, `homeModules` or `overlays`, and the build warns once per
-# source and host (`warnDroppedContext = false` silences it). Fixtures:
+# source and host (`warnDroppedFromSource = false` silences it). Fixtures:
 # tree-rootpath-{a,b,consumer} (users ana, ben, cora) and tree-recover-source
 # (user ben reports which specialArgs reached it).
 {
@@ -142,7 +142,7 @@ in
       (toString treeA)
       "no longer read"
       "What a source flake brings"
-      "warnDroppedContext"
+      "warnDroppedFromSource"
       "`inputs` (its modules and overlays, and as a module argument of its files: the source's own `inputs` plus `self`)"
     ]
     && !(lib.hasInfix "No replacement: `inputs`" (lib.head w));
@@ -182,7 +182,7 @@ in
     retiredWarnings (host {
       loginFlakeRef = {
         source = source { published = publishedEverything; };
-        warnDroppedContext = false;
+        warnDroppedFromSource = false;
       };
     }) == [ ];
 

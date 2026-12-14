@@ -328,7 +328,7 @@ in
     hostOwnedWarnings (host {
       loginFlakeRef = {
         source = srcA;
-        warnDroppedContext = false;
+        warnDroppedFromSource = false;
       };
       users = [ "ud" ];
     }) == [ ];
@@ -355,7 +355,7 @@ in
       h = host {
         loginFlakeRef = {
           source = srcA;
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
         users = [ "ua" ];
       };
@@ -376,7 +376,7 @@ in
           "uz"
           "uy"
         ];
-        extra.loginContextMode = "shared";
+        extra.sourceOverlayMode = "shared";
       };
       w = lib.filter (lib.hasInfix "has `overlays` in users/") h.config.warnings;
     in

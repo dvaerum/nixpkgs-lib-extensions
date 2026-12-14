@@ -175,14 +175,14 @@ in
       # recovered specialArgs cross systems, or the source still exports the
       # retired `nixpkgsLibExtensionsLoginContext`.
       warningText = lib.concatStringsSep "\n" (
-        lib.optional (recovered != null && recovered.differs && sourceOptions.warnDroppedContext)
+        lib.optional (recovered != null && recovered.differs && sourceOptions.warnDroppedFromSource)
           (recoveryWarningMessage {
             where = "home `${username}`";
             inherit sourceRoot;
             inherit (recovered) sourceSystem dropped;
             inherit system;
           })
-        ++ lib.optionals (sourceRoot != null && sourceOptions.warnDroppedContext) (
+        ++ lib.optionals (sourceRoot != null && sourceOptions.warnDroppedFromSource) (
           map
             (
               failure:
@@ -196,7 +196,8 @@ in
             })
         )
         ++
-          lib.optional (sourceRoot != null && sourceOptions.retiredOutput && sourceOptions.warnDroppedContext)
+          lib.optional
+            (sourceRoot != null && sourceOptions.retiredOutput && sourceOptions.warnDroppedFromSource)
             (retiredOutputWarningMessage {
               where = "home `${username}`";
               inherit sourceRoot;

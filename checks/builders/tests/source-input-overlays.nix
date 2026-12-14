@@ -274,7 +274,7 @@ in
       h = host {
         loginFlakeRef = {
           source = srcA;
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
       };
     in
@@ -288,7 +288,7 @@ in
         consumerInputs.dep = dep;
         loginFlakeRef = {
           source = srcA;
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
       };
     in
@@ -299,8 +299,8 @@ in
       h = host {
         loginFlakeRef = {
           source = srcA;
-          loginContextMode = "shared";
-          warnDroppedContext = false;
+          sourceOverlayMode = "shared";
+          warnDroppedFromSource = false;
         };
       };
     in

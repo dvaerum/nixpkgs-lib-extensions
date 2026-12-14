@@ -33,7 +33,7 @@ let
     sourceFileArgs
     contextInputsAndRootPathFor
     retiredOutputWarningMessage
-    checkLoginContextMode
+    checkSourceOverlayMode
     sourceHomeModules
     sourceScopedOverlays
     recoverSpecialArgs
@@ -67,7 +67,6 @@ in
       homeModules ? [ ],
       loginFlakeRef ? null,
       loginReactivate ? "never",
-      loginContextMode ? "scoped",
       systemAutoUpgrade ? true,
       systemAutoUpgradeFlakeRef ? null,
       systemAutoUpgradeAcceptFlakeConfig ? false,
@@ -317,14 +316,16 @@ in
       # What a source's own `overlays.default` does for a SYSTEM-managed
       # home, per user. `scoped` applies it to that one user's home;
       # `shared` applies nothing and warns (see `sourceContextWarnings`).
-      hostLoginContextMode = checkLoginContextMode "host `${hostname}`" loginContextMode;
+      hostSourceOverlayMode = checkSourceOverlayMode "host `${hostname}`" (
+        args.sourceOverlayMode or "scoped"
+      );
       sourceOptionsFor = u: sourceOptionsForUser (discoveredTree.userSourceOptions or { }) u;
       modeFor =
         u:
         let
-          perSource = (sourceOptionsFor u).loginContextMode;
+          perSource = (sourceOptionsFor u).sourceOverlayMode;
         in
-        if perSource == null then hostLoginContextMode else perSource;
+        if perSource == null then hostSourceOverlayMode else perSource;
 
       # Applied to the host's own pkgs as both final and prev, only the
       # attribute NAMES are taken, so no package is evaluated.
@@ -367,7 +368,7 @@ in
             sourceRootForUser (discoveredTree.userSourceRoot or { }) u != null
             && crossing != [ ]
             && lib.head crossing == u
-            && (sourceOptionsFor u).warnDroppedContext
+            && (sourceOptionsFor u).warnDroppedFromSource
           )
           (recoveryWarningMessage {
             where = "host `${hostname}`";
@@ -381,7 +382,7 @@ in
       # not be read (registry.nix's `recoveryFailures`).
       recoveryFailureWarnings =
         u:
-        lib.optionals ((sourceOptionsFor u).warnDroppedContext && sourceRootFor u != null) (
+        lib.optionals ((sourceOptionsFor u).warnDroppedFromSource && sourceRootFor u != null) (
           map
             (
               failure:
@@ -439,11 +440,11 @@ in
         let
           kinds = sharedDroppedKinds u;
         in
-        lib.optional ((sourceOptionsFor u).warnDroppedContext && modeFor u == "shared" && kinds != [ ]) (
+        lib.optional ((sourceOptionsFor u).warnDroppedFromSource && modeFor u == "shared" && kinds != [ ]) (
           if sourceRootFor u == null then
             sharedUserOverlaysMessage u
           else
-            "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- ${lib.concatStringsSep ", " kinds} -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\")."
+            "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- ${lib.concatStringsSep ", " kinds} -- are NOT applied to it (sourceOverlayMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `sourceOverlayMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedFromSource = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\")."
         );
 
       # The same case for a user of the consumer's own tree: only its own
@@ -451,7 +452,7 @@ in
       # silence it with.
       sharedUserOverlaysMessage =
         u:
-        "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` has `overlays` in users/${u}/_defaults.nix that are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Set `loginContextMode = \"scoped\"` to apply them to this home only, or move them to the host.";
+        "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` has `overlays` in users/${u}/_defaults.nix that are NOT applied to it (sourceOverlayMode is \"shared\": the host's pkgs are used as they are). Set `sourceOverlayMode = \"scoped\"` to apply them to this home only, or move them to the host.";
 
       # The `_defaults.nix` keys only the host can decide (its pkgs, nixpkgs
       # configuration and architecture are the host's, and unfree permission is
@@ -469,10 +470,10 @@ in
         let
           keys = lib.filter (k: (userOverridesFor u) ? ${k}) hostOwnedKeys;
         in
-        lib.optional (sourceRootFor u != null && (sourceOptionsFor u).warnDroppedContext && keys != [ ])
+        lib.optional (sourceRootFor u != null && (sourceOptionsFor u).warnDroppedFromSource && keys != [ ])
           "nixpkgs-lib-extensions: host `${hostname}`: users/${u}/_defaults.nix sets ${
             lib.concatMapStringsSep ", " (k: "`${k}`") keys
-          }, which a system-managed home cannot apply: the host owns its package set, nixpkgs configuration and architecture, and unfree permission is the host owner's decision to give (docs/getting-started.md, \"Unfree packages: the host decides\"). Set them on the host instead (builder arguments of the same name); a standalone home built from this file still applies them. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
+          }, which a system-managed home cannot apply: the host owns its package set, nixpkgs configuration and architecture, and unfree permission is the host owner's decision to give (docs/getting-started.md, \"Unfree packages: the host decides\"). Set them on the host instead (builder arguments of the same name); a standalone home built from this file still applies them. Silence with `warnDroppedFromSource = false;` in the source's `{ source; ... }` loginFlakeRef wrapper.";
 
       # One warning per source and host: the source still exports the output
       # this library no longer reads. Anchored on the first user of the
@@ -490,7 +491,7 @@ in
             sourceRootFor u != null
             && (sourceOptionsFor u).retiredOutput
             && lib.head sameSource == u
-            && (sourceOptionsFor u).warnDroppedContext
+            && (sourceOptionsFor u).warnDroppedFromSource
           )
           (retiredOutputWarningMessage {
             where = "host `${hostname}`";
@@ -519,7 +520,7 @@ in
           { ... }:
           {
             imports = [ hmNixosModule ];
-            warnings = lib.seq hostLoginContextMode (
+            warnings = lib.seq hostSourceOverlayMode (
               lib.concatMap sourceContextWarnings systemUsersWithHome
               ++ lib.concatMap hostOwnedWarnings systemUsersWithHome
               ++ lib.concatMap recoveryWarnings systemUsersWithHome

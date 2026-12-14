@@ -1,7 +1,7 @@
 # A `loginFlakeRef` flake source's OWN standard outputs -- `homeModules.default`
 # and `overlays.default` -- reach that source's users only: the module in each
 # user's own list, the overlay on a pkgs private to that home
-# (`loginContextMode = "scoped"`, the default) or not at all, with a warning
+# (`sourceOverlayMode = "scoped"`, the default) or not at all, with a warning
 # (`"shared"`). The wrapper's `inputContributions.self` narrows them.
 # The interaction pinned most closely: the same flake being ALSO one of the
 # consumer's own inputs, whose top-level collection already puts its overlay in
@@ -151,7 +151,7 @@ in
       h = host {
         loginFlakeRef = {
           source = source { outputs = withOverlay; };
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
       };
     in
@@ -164,8 +164,8 @@ in
       h = host {
         loginFlakeRef = {
           source = source { outputs = withOverlay; };
-          loginContextMode = "shared";
-          warnDroppedContext = false;
+          sourceOverlayMode = "shared";
+          warnDroppedFromSource = false;
         };
       };
     in
@@ -271,7 +271,7 @@ in
         consumerInputs.srcflake = s;
         loginFlakeRef = {
           source = s;
-          loginContextMode = "shared";
+          sourceOverlayMode = "shared";
         };
       };
     in

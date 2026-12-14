@@ -25,6 +25,7 @@ let
     sourceOptionsForUser
     recoverRecorded
     recordedUse
+    renameHint
     ;
   inherit (import ./inputs.nix { inherit lib self; }) detectHomeManager;
   inherit (import ./user-defaults.nix { inherit lib self; })
@@ -195,7 +196,7 @@ let
     "homeModules"
     "loginFlakeRef"
     "loginReactivate"
-    "loginContextMode"
+    "sourceOverlayMode"
     "homeAutoUpgrade"
     "homeAutoUpgradeFlakeRef"
     "homeAutoUpgradeAcceptFlakeConfig"
@@ -262,6 +263,7 @@ let
       [
         (
           "${fnName}: unknown argument(s): ${lib.concatStringsSep ", " bad} (typo?)."
+          + lib.concatMapStrings renameHint bad
           + (
             if lib.elem "extra" bad then
               " `extra` is a per-host layering slot of the hosts attrset that buildConfigurations/buildNixosConfigurations take; a direct call receives the merged arguments, so pass them directly."
@@ -318,7 +320,7 @@ let
         else if name == "extra" then
           "- `extra`: the per-host layering slot, never a default -- `_defaults` holds the base values that `extra` adds to."
         else
-          "- `${name}`: not a builder argument (typo?). `_defaults` accepts: ${lib.concatStringsSep ", " allowedDefaultArgs}.";
+          "- `${name}`: not a builder argument (typo?).${renameHint name} `_defaults` accepts: ${lib.concatStringsSep ", " allowedDefaultArgs}.";
       badDefaults = map defaultComplaint (
         lib.filter (k: !(lib.elem k allowedDefaultArgs)) (lib.attrNames rawDefaults)
       );
@@ -335,7 +337,7 @@ let
         else if lib.elem name allowedDefaultArgs then
           null
         else
-          "- `_groups.${groupName}`: `${name}` is not a builder argument (typo?). Group entries accept the same names as `_defaults`, plus `extra`.";
+          "- `_groups.${groupName}`: `${name}` is not a builder argument (typo?).${renameHint name} Group entries accept the same names as `_defaults`, plus `extra`.";
       badGroups = lib.concatLists (
         lib.attrValues (
           lib.mapAttrs (
@@ -354,7 +356,7 @@ let
                 ++ map (
                   k:
                   if k == "group" || !(lib.elem k allowedDefaultArgs) then
-                    "- `_groups.${groupName}`: `extra.${k}` is not a builder argument (typo?). `extra` accepts the same names as `_defaults` (minus `group`)."
+                    "- `_groups.${groupName}`: `extra.${k}` is not a builder argument (typo?).${renameHint k} `extra` accepts the same names as `_defaults` (minus `group`)."
                   else
                     null
                 ) (lib.attrNames (if lib.isAttrs (entry.extra or { }) then entry.extra or { } else { }))
@@ -420,7 +422,7 @@ let
             else
               map (
                 k:
-                "- `${hostname}`: `${k}` is not a builder argument (typo?). Host entries accept: ${lib.concatStringsSep ", " allowedHostArgs}."
+                "- `${hostname}`: `${k}` is not a builder argument (typo?).${renameHint k} Host entries accept: ${lib.concatStringsSep ", " allowedHostArgs}."
               ) (lib.filter (k: !(lib.elem k allowedHostArgs)) (lib.attrNames args))
               ++
                 map
@@ -432,7 +434,7 @@ let
                       # wearing the wrong slot
                       "- `${hostname}`: `extra.group` is not a thing -- `group` is a scalar, so there is nothing to ADD to. Set `group` directly on the host (it replaces the `_defaults` one)."
                     else
-                      "- `${hostname}`: `extra.${k}` is not a builder argument (typo?). `extra` accepts the same names as `_defaults` (minus `group`)."
+                      "- `${hostname}`: `extra.${k}` is not a builder argument (typo?).${renameHint k} `extra` accepts the same names as `_defaults` (minus `group`)."
                   )
                   (
                     lib.filter (k: k == "group" || !(lib.elem k allowedDefaultArgs)) (

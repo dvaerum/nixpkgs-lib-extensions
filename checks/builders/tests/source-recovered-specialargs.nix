@@ -332,7 +332,7 @@ in
     recWarnings (host {
       loginFlakeRef = {
         source = flake tree differentSystemHomes;
-        warnDroppedContext = false;
+        warnDroppedFromSource = false;
       };
     }) == [ ];
 
