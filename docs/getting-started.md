@@ -444,8 +444,12 @@ loginFlakeRef = [
 `inputContributions` has the schema and the validation of the builder
 argument of that name, applied to the source's inputs (plus `self`, its own
 outputs); an unknown input, channel or entry throws and lists the valid
-ones. The consumer's own `inputContributions` never touch a source's
-inputs.
+ones. The consumer's own `inputContributions` decide what is applied
+host-wide; the wrapper's only affect what the source adds privately to its
+users. An overlay the host already collects from the same input (same
+`outPath`) stays in the host's `pkgs` and is not added again, so
+`overlays = null` on the wrapper cannot remove it for that source's users
+(the wrapper's `overlays` entry for such an input is ignored).
 
 A user's [`_defaults.nix`](#per-user-builder-arguments) gets the same
 `rootPath`, for the same reason: it is a file that came from the source.
@@ -660,10 +664,15 @@ Where they sit, and what wins:
   falls back to the exported one. The wrapper's `inputContributions.self`
   can switch both off (`overlays = null`, `homeModules = null`); an explicit
   selection there (a list or `"*"`) picks exported entries instead.
-- **The user's `_defaults.nix` layer is already in the record,** so it is not
-  applied a second time -- on a host and in a consumer-built standalone home
-  alike. A `hosts/<h>/_defaults.nix` that the source did not build as
-  `<user>@<h>` is therefore not seen; build that home in the source, or export.
+- **The user's `_defaults.nix` layer is already in the record,** so its
+  `overlays` and `homeModules` are not applied a second time -- on a host and
+  in a consumer-built standalone home alike. The record is that of the source's
+  `<user>@<host>` home when it has one, else of its host-less `<user>` home,
+  which holds the base layer only. So a source that wants a per-host layer
+  applied on a host must build `<user>@<host>`; with only `<user>`, the
+  `overlays` and `homeModules` of `hosts/<h>/_defaults.nix` are not applied on
+  that host (its `specialArgs` still are, and so is the whole layer for a
+  channel whose record is empty).
 - **The source is also a consumer input:** the consumer's collection still
   applies the source's exported `overlays.default` host-wide, and the recorded
   overlays are added for the source's users. An overlay that is both exported
