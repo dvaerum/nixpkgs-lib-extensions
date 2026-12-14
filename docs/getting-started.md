@@ -792,6 +792,52 @@ Overlays are applied to a package set, so add only new names there:
 an overlay that replaces a nixpkgs attribute changes it for that source's
 users.
 
+### Limits: a source built with plain home-manager
+
+A source is found by its **layout**, `users/<name>/home.nix`, not by
+its `homeConfigurations` output: a source with `homeConfigurations` but
+no `users/` tree adds no users, with no error and no warning (the
+"users discovered" trace lists only the trees that have users). A
+finished `homeConfigurations."<user>@<host>"` built with home-manager's
+own `homeManagerConfiguration` holds the evaluated home, not the list of
+modules it was built from, so a host cannot rebuild it system-managed on
+its own `pkgs`.
+
+```
+                                     built by this library   built by plain home-manager
+users/<u>/home.nix is discovered     yes                     yes (same layout rule)
+only homeConfigurations, no users/   not discovered          not discovered
+rootPath, inputs, input modules and
+  overlays, its own exported outputs automatic               automatic (they come from the flake)
+specialArgs                          recovered               recovered from its extraSpecialArgs
+                                                             (needs a `<user>@<host>` or `<user>` output)
+builder-level overlays/homeModules   recorded, applied       not recorded: export them as
+                                                             overlays.default/homeModules.default
+per-user _defaults.nix keys          applied (in the record) applied (read from users/<u>/_defaults.nix)
+```
+
+The module list cannot be recovered from the built home. The home's
+`graph`, walked recursively, shows modules given as paths (by path) but
+only a label for an inline module with `_file`, and `<unknown-file>`
+for any other inline module, so recovery would silently drop part of
+the config. Nothing else returns the modules: `options` holds evaluated
+values, and `extendModules` re-evaluates on the home's own `pkgs`.
+(Checked on one home-manager version.)
+
+For a plain home-manager repo, pick one:
+
+- keep its modules in `users/<name>/home.nix`, which is what this
+  library discovers;
+- export `homeModules.default` (and `overlays.default` if needed) and
+  import it with `home-manager.users.<name>.imports` in a host module;
+- list the user in `loginHomes`: the first login runs `home-manager
+  switch --flake <ref>#<user>@<host>` (or `#<user>`) against the
+  finished `homeConfigurations`, so the home works as it is. The user
+  must still be found, so the source needs a `users/<name>/home.nix`
+  (naming an undiscovered user in `users` throws); the source must be
+  the one non-list `loginFlakeRef` (a list throws); and it must export
+  `<user>@<host>` or `<user>` (otherwise evaluation throws).
+
 ### Selecting which users apply to a host
 
 By default every user in the tree applies to every host. A host's
