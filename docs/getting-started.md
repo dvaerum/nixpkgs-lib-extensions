@@ -326,7 +326,9 @@ the flake value:
 | `inputs` (module argument) | the source's own `inputs` plus its own flake value as `self`, per user, like `rootPath` | below |
 | `specialArgs` | recovered from the source's `homeConfigurations` | [A source's own specialArgs](#a-sources-own-specialargs) |
 | home modules of its inputs | the source's own `inputs`, never the consumer's | [Which input modules a home gets](#which-input-modules-a-home-gets) |
+| overlays of its inputs | the source's own `inputs`, on a package set private to that source's users | [The overlays of a source's inputs](#the-overlays-of-a-sources-inputs) |
 | its own `homeModules.default`, `overlays.default` | flake outputs, applied to that source's users only | [A source's own outputs](#a-sources-own-outputs) |
+| permission to use unfree packages | **not** brought: the host's `allowedUnfreePackages` decides | [Unfree packages: the host decides](#unfree-packages-the-host-decides) |
 
 `rootPath` is the source's `outPath`; `inputs.self` is the source's flake
 value, never the consumer's. Both are spliced into the files of the
@@ -338,9 +340,13 @@ or a string does not say where its own tree starts, and a flake value
 without usable `inputs` has none to give: both keep the consumer's
 `rootPath` and `inputs`. This holds for every build mechanism below.
 
-What it does **not** bring: `pkgs`, `nixpkgs`, `lib` and `home-manager`
-stay those of whoever builds the home -- the host for a system-managed
-home, the consumer's call for a consumer-built standalone one.
+What it does **not** bring: `nixpkgs`, `lib`, `home-manager` and the
+package set's configuration (unfree permissions included) stay those of
+whoever builds the home -- the host for a system-managed home, the
+consumer's call for a consumer-built standalone one. The package set
+itself is the host's plus, for a source's users only, the overlays the
+source brings ([of its inputs](#the-overlays-of-a-sources-inputs) and
+[its own](#a-sources-own-outputs)).
 A home that genuinely needs the nixpkgs revision of the source's own
 inputs must be login-managed: add it to the host's `loginHomes`, and
 `home-manager switch --flake <loginFlakeRef>#<user>` then activates the
@@ -353,7 +359,7 @@ Per-source keys of the wrapper `{ source; ... }` form of `loginFlakeRef`
 | Key | Default | Meaning |
 |---|---|---|
 | `allowNixosConfig` | `false` | import the source's `configuration.nix` files ([above](#where-the-tree-is-read-from)) |
-| `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the source's `overlays.default` applies to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when the source has no overlays). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
+| `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the overlays of the source's inputs and its own `overlays.default` apply to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when there is nothing to apply). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
 | `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, and the cross-system specialArgs warning |
 | `inputContributions` | `{ }` | narrows what the source's inputs and its own outputs (`self`) contribute: [Selecting what an input contributes](#selecting-what-an-input-contributes) |
 
@@ -364,6 +370,7 @@ loginFlakeRef = [
     allowNixosConfig = true;
     loginContextMode = "shared";
     inputContributions.self.overlays = null; # not the source's own overlay
+    inputContributions.nur.overlays = null; # nor this input's overlays
   }
 ];
 ```
@@ -397,7 +404,7 @@ flowchart TD
     B -->|"flake value"| D{"which build?"}
     D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath and inputs, recovered<br/>specialArgs, input modules of ITS inputs (home.nix only),<br/>its homeModules.default"]
     E --> H{"loginContextMode"}
-    H -->|"scoped (default)"| I["its overlays.default on a private<br/>pkgs for that source's users"]
+    H -->|"scoped (default)"| I["overlays of ITS inputs, then its overlays.default,<br/>on a private pkgs for that source's users"]
     H -->|shared| J["overlay not applied,<br/>warning"]
     D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, inputs, specialArgs,<br/>modules, overlay"]
     D -->|"login-managed<br/>(loginHomes)"| G["the source's own homeConfigurations<br/>output, built by the source"]
@@ -539,8 +546,9 @@ as any input; the consumer narrows them with the source wrapper's
 `inputContributions.self.<channel> = null`):
 
 - `homeModules.default` joins each of the source's users' module list.
-- `overlays.default` is applied on a `pkgs` private to each of the
-  source's users' homes (`loginContextMode = "scoped"`, the default);
+- `overlays.default` is applied, after the overlays of the source's
+  inputs ([below](#the-overlays-of-a-sources-inputs)), on a `pkgs` private
+  to each of the source's users' homes (`loginContextMode = "scoped"`, the default);
   the host's `pkgs`, and every other home, are untouched, and a source
   without overlays costs no extra nixpkgs evaluation. With
   `loginContextMode = "shared"` it is not applied and the build warns
@@ -585,6 +593,55 @@ off: `inputContributions.example-home-config.overlays = null;` -- the
 source's users then still get it, scoped. (Any `inputContributions`
 entry on that input's `overlays` counts as the consumer reshaping it, so
 the source's own is applied on top.)
+
+### The overlays of a source's inputs
+
+A source user's private `pkgs` gets the overlays of the source's **own
+inputs**, the way its home gets those inputs' modules (strictly per
+origin). In `loginContextMode = "scoped"` (the default) each such home's
+`pkgs` is the host's plus ONE `appendOverlays` holding, in this order:
+the overlays collected from the source's inputs, then the source's own
+`overlays.default` last (so the source can override what its inputs
+add). A source whose inputs and own outputs bring no overlays costs no
+extra nixpkgs evaluation.
+
+The collection is the consumer's own (the same collector and rules as
+[What your inputs contribute
+automatically](#what-your-inputs-contribute-automatically)): an input's
+`overlays.default`, else its only entry; a catalog of several entries and
+no `default` throws until named. The source's wrapper `inputContributions`
+narrows it per input: `overlays = null` switches that input's overlays off,
+a name list picks entries, `"*"` takes all; an unknown name throws and
+lists the valid ones.
+
+```nix
+loginFlakeRef = [
+  {
+    source = inputs.example-home-config;
+    inputContributions.celler.overlays = null; # not celler's overlay
+    inputContributions.nur.overlays = [ "default" ];
+  }
+];
+```
+
+When the consumer has the same input too:
+
+| The consumer's input | A source user's `pkgs` |
+|---|---|
+| same `outPath` (whatever its name, for example through `follows`) | not applied again: it is already in the host's `pkgs` |
+| same name, other `outPath` | the source's copy is applied on top for that source's users; the host's `pkgs` and the consumer's users are unchanged |
+| none | applied, for that source's users only |
+
+With `loginContextMode = "shared"` none of this is applied, and the build
+warns naming the source's inputs' overlays and its own `overlays.default`
+(quiet when the host's `pkgs` already carry every attribute they add;
+`warnDroppedContext = false` silences it). A path or string source, or a
+flake value without `inputs`, gets nothing here. A consumer-built
+standalone home applies the same list on the consumer's `pkgs`.
+
+Overlays are applied to a package set, so add only new names there:
+an overlay that replaces a nixpkgs attribute changes it for that source's
+users.
 
 ### Selecting which users apply to a host
 
@@ -1047,8 +1104,9 @@ lists what is automatic.
 | `specialArgs` | yes | recovered from the source's own built home | the same (module arguments of the source's files) |
 | `rootPath` | yes | the source's own tree | the same, per user |
 | `overlays` | yes | **never** | **never** |
+| the overlays its inputs export | yes | yes (the source's own inputs, on the consumer's `pkgs`, unless the consumer has the same input) | yes, for that source's users only, on a private `pkgs` (`"scoped"`) |
 | `nixpkgs`, `patches`, `homeManager` | yes | **never** (the consumer's call) | **never** (the host's) |
-| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | **never** (the consumer's call) | **never** (the host's) |
+| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | **never** (the consumer's call) | **never** (the host's; [Unfree packages: the host decides](#unfree-packages-the-host-decides)) |
 | `inputContributions` | yes | the wrapper's `inputContributions` decides, for the source's inputs | the same |
 | the home modules its inputs export | yes | yes (the source's own inputs, as the home's whole auto-collected set) | yes, the same: never the consumer's |
 | `homeModules` | yes | **never** | **never** |
@@ -1057,7 +1115,7 @@ lists what is automatic.
 
 What a system-managed home always gets, whatever the source does: the
 host's `pkgs` (home-manager's `useGlobalPkgs`; in `"scoped"` mode a
-home whose source exports `overlays.default` gets that set plus the overlay), the host's
+home whose source brings overlays gets that set plus those overlays), the host's
 `nixpkgsLibExtensions.*` options -- including `channels`, backed by the
 HOST's `nixpkgs-*` inputs, overlays and unfree allow-list -- the
 overlays the host collected from its own inputs, and the explicit
@@ -1100,9 +1158,9 @@ flowchart TD
     A --> E{"an unfree package?"}
     B --> B1["export homeModules.default<br/>from the source flake<br/>(reaches that source's users automatically)"]
     C --> C1["module `package` option defaulting to<br/>pkgs.callPackage -- no overlay (preferred)"]
-    C --> C2["or a NARROW exported overlays.default<br/>(that source's users only; host-wide too<br/>if the source is also a consumer input)"]
+    C --> C2["or a NARROW exported overlays.default<br/>(that source's users only; host-wide too<br/>if the source is also a consumer input);<br/>an input's overlay needs nothing: its overlays<br/>reach that source's users automatically"]
     D --> D1["config.nixpkgsLibExtensions.channels.&lt;variant&gt;.pkg<br/>+ a nixpkgs-&lt;variant&gt; input on every consumer"]
-    E --> E1["name it in allowedUnfreePackages of<br/>EVERY builder that evaluates the home"]
+    E --> E1["the HOST names it in allowedUnfreePackages<br/>(and the source's docs list the names)"]
 ```
 
 Never reach for the source's builder-level `overlays` or `homeModules`
@@ -1132,8 +1190,10 @@ for something the home needs: those exist only in the source's own build.
 name (it may point at any nixpkgs). It is instantiated with that
 build's overlays and unfree allow-list: for an unfree package the
 **host's** `allowedUnfreePackages` (or `nixpkgsConfig.allowUnfree`) must
-name it, not just the source's -- otherwise the system-managed build
-refuses it with nixpkgs' usual "has an unfree license" error.
+name it -- a source's own list is not carried ([Unfree packages: the host
+decides](#unfree-packages-the-host-decides)), and otherwise the
+system-managed build refuses it with nixpkgs' usual "has an unfree
+license" error.
 
 ### Example 2: a custom module
 
@@ -1215,6 +1275,12 @@ An exported `overlays.default` is applied to **every** host's `pkgs`
 (and its `channels`) in every consumer that has the flake as an input,
 not only to homes: add only new names, never override an existing
 nixpkgs attribute, or you change that package for the whole host.
+The overlays of the source's own inputs need no re-export from
+`overlays.default`: they reach that source's users automatically ([The
+overlays of a source's
+inputs](#the-overlays-of-a-sources-inputs)); composing
+`inputs.<name>.overlays.default` into your own `overlays.default` by
+hand is no longer needed.
 
 ### Verify it
 

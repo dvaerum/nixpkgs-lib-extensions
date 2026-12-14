@@ -34,8 +34,7 @@ let
     contextInputsAndRootPathFor
     checkLoginContextMode
     sourceHomeModules
-    sourceOwnOverlays
-    consumerCollectsOverlaysOf
+    sourceScopedOverlays
     recoverSpecialArgs
     recoveryWarningMessage
     wrapModuleWithOverrides
@@ -311,21 +310,20 @@ in
             dropped = lib.unique (lib.concatMap (x: recoveredFor.${x}.dropped) crossing);
           });
 
-      # The source's own `overlays.default`, unless the host's pkgs already
-      # carry it (the same flake is one of the consumer's inputs, whose
-      # top-level collection is host-wide): applying it again would stack it.
+      # What a source adds to its users' private pkgs: the overlays of its
+      # inputs, then its own `overlays.default` -- less whatever the host's
+      # pkgs already carry (registry.nix's `sourceScopedOverlays`).
       ownOverlaysFor =
         u:
-        let
-          root = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
-        in
-        if consumerCollectsOverlaysOf inputs (args.inputContributions or { }) root then
-          [ ]
-        else
-          sourceOwnOverlays root (sourceOptionsFor u).inputContributions;
+        sourceScopedOverlays {
+          sourceRoot = sourceRootForUser (discoveredTree.userSourceRoot or { }) u;
+          inherit (sourceOptionsFor u) inputContributions;
+          consumerInputs = inputs;
+          consumerContributions = args.inputContributions or { };
+        };
 
-      # `shared` mode: the source's `overlays.default` reaches this home
-      # nowhere, unless the host's pkgs already carry its attribute names.
+      # `shared` mode: the source's `overlays.default` and its inputs' overlays
+      # reach this home nowhere, unless the host's pkgs already carry its attribute names.
       sourceContextWarnings =
         u:
         lib.optional
@@ -334,7 +332,7 @@ in
             && modeFor u == "shared"
             && lib.filter (o: !(overlayProvided o)) (ownOverlaysFor u) != [ ]
           )
-          "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose standard output `overlays.default` is NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
+          "nixpkgs-lib-extensions: host `${hostname}`: the system-managed home of `${u}` comes from a loginFlakeRef source whose overlays -- its standard output `overlays.default` and the overlays of the source's inputs -- are NOT applied to it (loginContextMode is \"shared\": the host's pkgs are used as they are). Make the home portable instead (docs/getting-started.md, \"Writing a home.nix that works in every mechanism\"), or set `loginContextMode = \"scoped\"` to apply it to this home only. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
       # The per-home addition of `scoped` mode: the source's own
       # `overlays.default`, on a pkgs private to this home.

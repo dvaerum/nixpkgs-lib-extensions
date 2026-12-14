@@ -95,7 +95,7 @@ in
     : `configuration.nix`). Which of those files make up this home is
     : described above and under `hostname`. A user discovered in a
     : flake source gets that source's tree as `rootPath`, its recovered
-    : `specialArgs`, the modules of its own inputs and its own
+    : `specialArgs`, the modules and overlays of its own inputs and its own
     : `homeModules.default`/`overlays.default` (see `mkNixosSystem`'s
     : `loginFlakeRef` entry); `pkgs`, `lib` and `home-manager` stay the
     : consumer's.

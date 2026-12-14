@@ -19,8 +19,7 @@ let
     sourceFileArgs
     contextInputsAndRootPathFor
     sourceHomeModules
-    sourceOwnOverlays
-    consumerCollectsOverlaysOf
+    sourceScopedOverlays
     recoverSpecialArgs
     recoveryWarningMessage
     wrapModuleWithOverrides
@@ -86,14 +85,16 @@ in
         home-manager
         ;
 
-      # The source's own `overlays.default`, on this home's pkgs only --
-      # unless the same flake is one of the consumer's inputs, whose
-      # top-level collection already put it there.
-      ownOverlays =
-        if consumerCollectsOverlaysOf inputs (args.inputContributions or { }) sourceRoot then
-          [ ]
-        else
-          sourceOwnOverlays sourceRoot sourceOptions.inputContributions;
+      # What the source adds on this home's pkgs only: its inputs' overlays,
+      # then its own `overlays.default`, less what the consumer's own
+      # collection already put in the package set (registry.nix's
+      # `sourceScopedOverlays`, shared with the system-managed path).
+      ownOverlays = sourceScopedOverlays {
+        inherit sourceRoot;
+        inherit (sourceOptions) inputContributions;
+        consumerInputs = inputs;
+        consumerContributions = args.inputContributions or { };
+      };
       pkgs = if ownOverlays == [ ] then ctx.pkgs else ctx.pkgs.appendOverlays ownOverlays;
 
       # The same per-origin rule as the system-managed path: a flake

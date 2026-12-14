@@ -262,9 +262,11 @@ in
     : and `_defaults.nix`; the consumer's own users and the host's
     : modules keep the consumer's `inputs`), its `specialArgs` recovered from its own built
     : `homeConfigurations`, the home modules of its own `inputs`, and its
-    : `homeModules.default`/`overlays.default` outputs (overlays on a
-    : per-home `pkgs`, per `loginContextMode`). Each home gets the input
-    : modules of its own origin only. A system-managed home always keeps
+    : `homeModules.default`/`overlays.default` outputs and the overlays of
+    : its own `inputs` (inputs' first, its own last, on a per-home `pkgs`,
+    : per `loginContextMode`; one the host already carries is not applied
+    : again). Each home gets the input modules of its own origin only.
+    : Unfree permission stays the HOST's `allowedUnfreePackages`. A system-managed home always keeps
     : the HOST's own `nixpkgs`. The per-source wrapper keys: `loginContextMode`
     : (a host argument too, the wrapper's wins), `warnDroppedContext = false`
     : (silences the warnings about that source) and `inputContributions`
@@ -309,9 +311,10 @@ in
     : (unconditional). Irrelevant without `loginHomes` users.
 
     loginContextMode
-    : What a `loginFlakeRef` source's own `overlays.default` does for its
-    : SYSTEM-managed homes: `"scoped"` (default) applies it to that
-    : source's users' homes only, `"shared"` applies nothing and warns.
+    : What a `loginFlakeRef` source's overlays (its own `overlays.default`
+    : and the overlays of its `inputs`) do for its SYSTEM-managed homes:
+    : `"scoped"` (default) applies them to that source's users' homes only,
+    : `"shared"` applies nothing and warns.
     : The per-source `loginContextMode` in the `loginFlakeRef` wrapper wins
     : over this. Any other value throws. See `loginFlakeRef`.
 

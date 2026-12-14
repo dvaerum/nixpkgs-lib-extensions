@@ -45,8 +45,7 @@
     checkLoginContextMode
     contextInputsAndRootPathFor
     sourceHomeModules
-    sourceOwnOverlays
-    consumerCollectsOverlaysOf
+    sourceScopedOverlays
     recoverSpecialArgs
     recoveryWarningMessage
     wrapModuleWithOverrides

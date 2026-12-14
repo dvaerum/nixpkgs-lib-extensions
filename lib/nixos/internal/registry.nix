@@ -606,6 +606,57 @@ let
       && !(c != null && (lib.isFunction c || c ? overlays))
     ) (lib.attrNames inputs);
 
+  # Everything a flake source adds to the pkgs private to its users' homes,
+  # in the ORDER of the single `appendOverlays` they go through: the
+  # overlays of the source's own INPUTS first (collected by the very
+  # collector, and so the very rules, the consumer's inputs go through:
+  # default/sole-entry, the wrapper's `inputContributions` per input), the
+  # source's own `overlays.default` last so it can override them. Empty for a
+  # source without a flake value or without usable `inputs`, and when the
+  # consumer's host pkgs already carry everything: an input the consumer also
+  # has (same `outPath`, whatever its name) was collected host-wide and is not
+  # applied again, an input of the same name with another `outPath` is applied
+  # (the source's copy wins for its users).
+  sourceScopedOverlays =
+    {
+      sourceRoot,
+      inputContributions,
+      consumerInputs,
+      consumerContributions,
+    }:
+    let
+      sourceInputs = sourceInputsOf sourceRoot;
+      inputs = lib.removeAttrs sourceInputs [ "self" ];
+      consumerHas =
+        v:
+        lib.isAttrs v && v ? outPath && consumerCollectsOverlaysOf consumerInputs consumerContributions v;
+      # An input the host already provides is kept in the set (the wrapper's
+      # keys naming it must still validate) but contributes no overlays.
+      neutralised = lib.mapAttrs (_: v: if consumerHas v then v // { overlays = { }; } else v) inputs;
+      contributions = lib.mapAttrs (
+        n: c:
+        if inputs ? ${n} && consumerHas inputs.${n} && lib.isAttrs c then
+          lib.removeAttrs c [ "overlays" ]
+        else
+          c
+      ) (lib.removeAttrs inputContributions [ "self" ]);
+      fromInputs =
+        if sourceInputs == null then
+          [ ]
+        else
+          (collectFromInputs {
+            inputs = neutralised;
+            inputContributions = contributions;
+            baseLib = lib;
+          }).collected.overlays;
+      own =
+        if consumerCollectsOverlaysOf consumerInputs consumerContributions sourceRoot then
+          [ ]
+        else
+          sourceOwnOverlays sourceRoot inputContributions;
+    in
+    fromInputs ++ own;
+
   # `value` without its derivations (at any depth of nested attrsets and
   # lists), and the dotted/indexed path of each one dropped. An attrset that
   # has an `outPath` but is no derivation (a flake input, say) is kept as it
@@ -802,8 +853,7 @@ in
     checkLoginContextMode
     contextInputsAndRootPathFor
     sourceHomeModules
-    sourceOwnOverlays
-    consumerCollectsOverlaysOf
+    sourceScopedOverlays
     recoverSpecialArgs
     recoveryWarningMessage
     wrapModuleWithOverrides
