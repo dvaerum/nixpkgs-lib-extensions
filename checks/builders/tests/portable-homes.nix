@@ -33,25 +33,14 @@ let
   mkSource =
     {
       exports ? { },
-      context ? { },
     }:
-    let
-      self = {
-        outPath = toString sourceDir;
-      }
-      // exports;
-    in
-    self
-    // {
-      nixpkgsLibExtensionsLoginContext = {
-        inputs = inputs // {
-          inherit self;
-        };
-      }
-      // context;
-    };
+    {
+      outPath = toString sourceDir;
+      inherit inputs;
+    }
+    // exports;
 
-  # Publishes only `inputs`: the source's own builder arguments stay private.
+  # Exports nothing: the source's own builder arguments stay private.
   plainSource = mkSource { };
   # The same, exporting its module and overlay as flake outputs.
   exportingSource = mkSource {
@@ -218,16 +207,10 @@ in
 
   portable-exported-overlay-reaches-system-managed = forced exportingHomes.uses-overlay-package;
 
-  # -- login-managed: only what the source's loginContext publishes --------
+  # -- login-managed: only what the source exports -------------------------
 
   portable-login-managed-builder-overlay-not-carried =
     !((loginManagedHome plainSource "uses-private-overlay").pkgs ? unstable);
-
-  portable-login-managed-loginContext-overlays-carried =
-    (loginManagedHome (mkSource {
-      context.overlays = [ privateOverlay ];
-    }) "uses-private-overlay").pkgs
-      ? unstable;
 
   portable-login-managed-module-argument-not-carried =
     !(builtins.tryEval (loginManagedHome plainSource "uses-greeting")
@@ -237,24 +220,13 @@ in
     (loginManagedHome exportingSource "uses-greeting").config.home.sessionVariables.PORTABLE_GREETING
     == "hello";
 
-  # -- a loginContext's `overlays`/`homeModules` on system-managed homes ----
-  # (the full matrix is in login-context-scoped.nix)
+  # -- a source's own overlay on system-managed homes ---------------------
+  # (the full matrix is in source-scoped-mode.nix)
 
-  portable-system-managed-loginContext-overlays-stay-off-the-host-pkgs =
+  portable-system-managed-exported-overlay-stays-off-the-host-pkgs =
     !(systemManaged {
-      source = mkSource { context.overlays = [ privateOverlay ]; };
+      source = mkSource { exports.overlays.default = privateOverlay; };
       users = [ "uses-private-overlay" ];
     }).pkgs
       ? unstable;
-
-  portable-loginContext-homemodules-reach-both-mechanisms =
-    let
-      source = mkSource { context.homeModules = [ greetingModule ]; };
-    in
-    (loginManagedHome source "uses-greeting").config.services.portableProbe.greeting == "hello"
-    &&
-      (systemManaged {
-        inherit source;
-        users = [ "uses-greeting" ];
-      }).config.home-manager.users.uses-greeting.services.portableProbe.greeting == "hello";
 }

@@ -1793,12 +1793,12 @@ mkHomeConfiguration :: Attribute -> HomeManagerConfiguration
   own `loginFlakeRef` entry, though its trust dimension is moot
   here: this builder only ever reads one user's `home.nix`, never a
   `configuration.nix`). Which of those files make up this home is
-  described above and under `hostname`. A source's own
-  `nixpkgsLibExtensionsLoginContext` (see `mkNixosSystem`'s
-  `loginFlakeRef` entry) gets the FULL swap here -- its own
-  `pkgs`/`lib`/`home-manager` too, not just `rootPath`/`specialArgs`/
-  modules -- since every home built here is already its own
-  independent `homeManagerConfiguration` call.
+  described above and under `hostname`. A user discovered in a
+  flake source gets that source's tree as `rootPath`, its recovered
+  `specialArgs`, the modules of its own inputs and its own
+  `homeModules.default`/`overlays.default` (see `mkNixosSystem`'s
+  `loginFlakeRef` entry); `pkgs`, `lib` and `home-manager` stay the
+  consumer's.
 
 - **homeModules**
   home-manager modules added to the home configuration, on top of those
@@ -2058,7 +2058,8 @@ mkNixosSystem :: Attribute -> NixosSystem
   - `null` (default): nothing extra -- `rootPath` alone.
   - a LIST: `rootPath`'s tree PLUS every entry, each either a bare
     flake ref/path or `{ source; allowNixosConfig ? false;
-    loginContextMode ? null; warnDroppedContext ? true; }`.
+    loginContextMode ? null; warnDroppedContext ? true;
+    inputContributions ? { }; }`.
   - anything else (a bare ref, or the same wrapper): REPLACES
     `rootPath` outright -- the pre-existing single-source form,
     unchanged in that respect.
@@ -2075,38 +2076,19 @@ mkNixosSystem :: Attribute -> NixosSystem
   The same username discovered from more than one source (rootPath
   and/or a list entry) throws -- ambiguous, pick one source per user.
   
-  A source may export `nixpkgsLibExtensionsLoginContext = { inputs;
-  specialArgs; ... };` (the same vocabulary `mkContext` itself
-  accepts) to declare its OWN builder context -- without one, a
-  source's `home.nix` builds with the CONSUMING flake's own
-  `rootPath`/`specialArgs`/auto-collected modules, which breaks any
-  source relying on values only IT has (see docs/getting-started.md's
-  cross-flake-homes section for a worked example, and this argument's
-  own `rootPath` entry above). Standalone homes get the source's full
-  context (its own `pkgs`/`lib`/`home-manager` too, and any core
-  argument the context carries, e.g. `overlays`), plus its
-  `homeModules` (listed before the call's own). A system-managed
-  home (this builder) always keeps the HOST's own `nixpkgs` and
-  never gets the source's core arguments (`nixpkgs`, `system`,
-  `patches`, `nixpkgsConfig`, ...; a home needing them must be
-  login-managed, via `loginHomes`); `rootPath`, `specialArgs` and
-  the home modules exported by the source's `inputs` (except inputs
-  whose name the host's own `inputs` also has) apply, and never for
-  a `configuration.nix`. The source's `homeModules` and `overlays`
-  follow `loginContextMode`: in `"scoped"` (default) they apply to
-  the homes of that source's users only -- the overlays on a
-  package set private to each such home, the host's own `pkgs`
-  untouched; in `"shared"` they are dropped, with a warning naming
-  what was dropped. A source that set `overlays` in its context
-  therefore now has them applied per home. The mode is a host
-  argument (see `loginContextMode`) and a per-source key of the
-  wrapper (`{ source; loginContextMode = "shared"; }`, which wins);
-  `warnDroppedContext = false` in the wrapper silences the warnings
-  for that source (also for core and unknown keys). The warning stays
-  quiet for a path-valued module the host already collects and for an
-  overlay whose attribute names the host's `pkgs` already has. An
-  unknown key in the wrapper throws. See docs/getting-started.md,
-  "Writing a home.nix that works in every mechanism".
+  What a flake source brings to its users is automatic: its own tree
+  as `rootPath` (for `home.nix`, `configuration.nix` and
+  `_defaults.nix`), its `specialArgs` recovered from its own built
+  `homeConfigurations`, the home modules of its own `inputs`, and its
+  `homeModules.default`/`overlays.default` outputs (overlays on a
+  per-home `pkgs`, per `loginContextMode`). Each home gets the input
+  modules of its own origin only. A system-managed home always keeps
+  the HOST's own `nixpkgs`. The per-source wrapper keys: `loginContextMode`
+  (a host argument too, the wrapper's wins), `warnDroppedContext = false`
+  (silences the warnings about that source) and `inputContributions`
+  (narrows what the source's inputs and own outputs contribute; the
+  same schema as the builder argument). An unknown wrapper key throws.
+  See docs/getting-started.md, "What a source flake brings".
   
   As the login-bootstrap target: on first login it runs
   `home-manager switch` against that flake's matching
@@ -2145,11 +2127,10 @@ mkNixosSystem :: Attribute -> NixosSystem
   (unconditional). Irrelevant without `loginHomes` users.
 
 - **loginContextMode**
-  What a `loginFlakeRef` source's `nixpkgsLibExtensionsLoginContext`
-  `homeModules`/`overlays` do for its SYSTEM-managed homes: `"scoped"`
-  (default) applies them to that source's users' homes only,
-  `"shared"` applies nothing and warns about what was dropped. The
-  per-source `loginContextMode` in the `loginFlakeRef` wrapper wins
+  What a `loginFlakeRef` source's own `overlays.default` does for its
+  SYSTEM-managed homes: `"scoped"` (default) applies it to that
+  source's users' homes only, `"shared"` applies nothing and warns.
+  The per-source `loginContextMode` in the `loginFlakeRef` wrapper wins
   over this. Any other value throws. See `loginFlakeRef`.
 
 - **systemAutoUpgrade**

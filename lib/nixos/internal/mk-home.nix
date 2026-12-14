@@ -14,7 +14,14 @@ let
     usersFromRegistry
     resolveUsers
     loginFlakeRefSources
-    loginContextForUser
+    sourceRootForUser
+    sourceOptionsForUser
+    sourceHomeModules
+    sourceOwnOverlays
+    consumerCollectsOverlaysOf
+    recoverSpecialArgs
+    recoveryWarningMessage
+    wrapModuleWithOverrides
     ;
   inherit (import ./user-defaults.nix { inherit lib self; }) accountKindFor;
 in
@@ -53,31 +60,60 @@ in
           };
       userTree = registryResult.tree;
 
-      # `null` unless `username` was discovered from a source that
-      # declared its OWN builder context (`nixpkgsLibExtensionsLoginContext`,
-      # registry.nix) -- the fix for a `loginFlakeRef` source's home.nix
-      # otherwise being built with the CONSUMING flake's own `rootPath`/
-      # `specialArgs`/auto-collected modules instead of its own (see
-      # mk-nixos-system.nix's `loginFlakeRef` entry).
-      sourceLoginContext = loginContextForUser (registryResult.userLoginContext or { }) username;
+      # The flake value of the source `username` was discovered in; `null`
+      # for the consumer's own tree and for path/string sources.
+      sourceRoot = sourceRootForUser (registryResult.userSourceRoot or { }) username;
+      sourceOptions = sourceOptionsForUser (registryResult.userSourceOptions or { }) username;
 
       # `system`/`hostname` are always forced from the ACTUAL call, never
       # from the source: a home builds for the machine the CONSUMER is
       # deploying, regardless of which flake its home.nix came from.
-      ctx =
-        if sourceLoginContext == null then
-          mkContext core args
-        else
-          mkContext null (sourceLoginContext // { inherit system hostname; });
+      recovered = recoverSpecialArgs {
+        inherit
+          sourceRoot
+          username
+          hostname
+          system
+          ;
+      };
+
+      ctx = mkContext core args;
       inherit (ctx)
         lib
-        pkgs
         mySpecialArguments
         home-manager
-        autoHomeModules
         ;
 
-      registryHomeModules = (resolveUser userTree hostname username).homeModules;
+      # The source's own `overlays.default`, on this home's pkgs only --
+      # unless the same flake is one of the consumer's inputs, whose
+      # top-level collection already put it there.
+      ownOverlays =
+        if consumerCollectsOverlaysOf inputs (args.inputContributions or { }) sourceRoot then
+          [ ]
+        else
+          sourceOwnOverlays sourceRoot sourceOptions.inputContributions;
+      pkgs = if ownOverlays == [ ] then ctx.pkgs else ctx.pkgs.appendOverlays ownOverlays;
+
+      # The same per-origin rule as the system-managed path: a flake
+      # source's user gets its own inputs' modules, not the consumer's.
+      autoHomeModules =
+        let
+          fromSource = sourceHomeModules sourceRoot sourceOptions.inputContributions;
+        in
+        if fromSource == null then ctx.autoHomeModules else fromSource;
+
+      # The context stays the consumer's, so a flake source's own files get
+      # their `rootPath` (and recovered specialArgs) spliced in directly.
+      registryHomeModules =
+        let
+          modules = (resolveUser userTree hostname username).homeModules;
+        in
+        if sourceRoot != null then
+          map (wrapModuleWithOverrides (
+            { rootPath = sourceRoot; } // lib.optionalAttrs (recovered != null) recovered.args
+          )) modules
+        else
+          modules;
 
       # Same resolution mk-system.nix uses for the `nixpkgsLibExtensions.*`
       # options -- see its own comment on why this is builder-time only
@@ -103,8 +139,19 @@ in
           };
       systemUsers = lib.filter (u: (accountKindForUser u).isSystemUser) hostUsers;
       normalUsers = lib.filter (u: (accountKindForUser u).isNormalUser) hostUsers;
+
+      # Same warning as the system-managed path (mk-system.nix): the
+      # recovered specialArgs cross systems.
+      warningText =
+        lib.optionalString (recovered != null && recovered.differs && sourceOptions.warnDroppedContext)
+          (recoveryWarningMessage {
+            where = "home `${username}`";
+            inherit sourceRoot;
+            inherit (recovered) sourceSystem dropped;
+            inherit system;
+          });
     in
-    (
+    lib.warnIf (warningText != "") warningText (
       if home-manager == null then
         throw ''
           mkHomeConfiguration: no home-manager input found (detected
@@ -129,8 +176,7 @@ in
           extraSpecialArgs = mySpecialArguments;
           modules =
             autoHomeModules
-            # the source's own loginContext modules, then the call's
-            ++ (if sourceLoginContext == null then [ ] else sourceLoginContext.homeModules or [ ])
+            # the call's own
             ++ homeModules
             # every matched home.nix: the user's own, plus their
             # hosts/<hostname> override when this home is built for a host

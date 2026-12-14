@@ -93,12 +93,12 @@ in
     : own `loginFlakeRef` entry, though its trust dimension is moot
     : here: this builder only ever reads one user's `home.nix`, never a
     : `configuration.nix`). Which of those files make up this home is
-    : described above and under `hostname`. A source's own
-    : `nixpkgsLibExtensionsLoginContext` (see `mkNixosSystem`'s
-    : `loginFlakeRef` entry) gets the FULL swap here -- its own
-    : `pkgs`/`lib`/`home-manager` too, not just `rootPath`/`specialArgs`/
-    : modules -- since every home built here is already its own
-    : independent `homeManagerConfiguration` call.
+    : described above and under `hostname`. A user discovered in a
+    : flake source gets that source's tree as `rootPath`, its recovered
+    : `specialArgs`, the modules of its own inputs and its own
+    : `homeModules.default`/`overlays.default` (see `mkNixosSystem`'s
+    : `loginFlakeRef` entry); `pkgs`, `lib` and `home-manager` stay the
+    : consumer's.
 
     homeModules
     : home-manager modules added to the home configuration, on top of those

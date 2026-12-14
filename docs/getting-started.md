@@ -219,7 +219,7 @@ A function form receives builder context (`inputs`, `rootPath`,
 this library's extended one) for the cases a constant can't cover. When
 this user's tree came from another flake (a `loginFlakeRef` source --
 see [Where the tree is read from](#where-the-tree-is-read-from)),
-`inputs`/`rootPath` here are that source's own, exactly like its
+`rootPath` here is that source's own, exactly like its
 `home.nix`/`configuration.nix` -- so a `_defaults.nix` doing `(rootPath
 + /shared/x.nix)` resolves against the source's tree, not the
 consumer's. Beyond `system` it may set `homeModules`, `specialArgs`,
@@ -311,156 +311,273 @@ so a list `loginFlakeRef` throws at build time if the host also has a
 multi-tree users system-managed, or use a single value on a host with
 login-managed users.
 
-### A source flake's own builder context
+### What a source flake brings
 
-Recall the single-source example from [Where the tree is read
-from](#where-the-tree-is-read-from): `loginFlakeRef =
-inputs.home-manager-config;`. That works unmodified only as long as
-home-manager-config's `home.nix`/`configuration.nix` files need nothing
-beyond what the CONSUMING flake already provides: its own `rootPath`,
-its own `specialArgs`, its own auto-collected modules.
+A source flake given as `loginFlakeRef` (the single-source example in
+[Where the tree is read from](#where-the-tree-is-read-from):
+`loginFlakeRef = inputs.home-manager-config;`) brings its own context to
+the users discovered in it. Nothing has to be published; the library reads
+the flake value:
 
-A source whose files need something the consumer doesn't have -- its
-own extra input (e.g. a custom home-manager module), or a path like
-`(rootPath + /shared/desktop.nix)` resolved against ITS OWN tree --
-needs its own builder context. It exports
-`nixpkgsLibExtensionsLoginContext` to provide one. This requires your
-`outputs` function to capture the whole argument set as `inputs`
-(`outputs = inputs@{ self, ... }: ...`) -- if yours destructures inputs
-by name only, add the `@inputs` binding first. Reuse the exact
-`specialArgs`/`inputs` values you already pass to your own build call
-here -- don't write a second copy, or the two will drift apart the
-first time either one is edited:
+| What the source's files need | Where it comes from | Details |
+|---|---|---|
+| `rootPath` | the source's own tree, per user (`home.nix`, `configuration.nix`, `_defaults.nix` and whatever they import by path) | below |
+| `specialArgs` | recovered from the source's `homeConfigurations` | [A source's own specialArgs](#a-sources-own-specialargs) |
+| home modules of its inputs | the source's own `inputs`, never the consumer's | [Which input modules a home gets](#which-input-modules-a-home-gets) |
+| its own `homeModules.default`, `overlays.default` | flake outputs, applied to that source's users only | [A source's own outputs](#a-sources-own-outputs) |
+
+`rootPath` is the source's `outPath`. A source given as a plain path or a
+string does not say where its own tree starts: it keeps the consumer's
+`rootPath`. This holds for every build mechanism below.
+
+What it does **not** bring: `pkgs`, `nixpkgs`, `lib` and `home-manager`
+stay those of whoever builds the home -- the host for a system-managed
+home, the consumer's call for a consumer-built standalone one -- and
+`inputs` as a module argument of the source's files is the consumer's.
+A home that genuinely needs the nixpkgs revision of the source's own
+inputs must be login-managed: add it to the host's `loginHomes`, and
+`home-manager switch --flake <loginFlakeRef>#<user>` then activates the
+home the source's own `homeConfigurations` holds, built by the source
+itself.
+
+Per-source keys of the wrapper `{ source; ... }` form of `loginFlakeRef`
+(an unknown key throws):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `allowNixosConfig` | `false` | import the source's `configuration.nix` files ([above](#where-the-tree-is-read-from)) |
+| `loginContextMode` | the host's (`"scoped"`) | `"scoped"`: the source's `overlays.default` applies to that source's users' homes only, on a package set private to each (one extra nixpkgs evaluation per such user; none when the source has no overlays). `"shared"`: not applied, the host's `pkgs` stay the single source, and the build warns per user. Also a host-wide builder argument (also in `_defaults`/`_groups`); the wrapper wins |
+| `warnDroppedContext` | `true` | `false` silences every warning about that source: the `"shared"` overlay warning, and the cross-system specialArgs warning |
+| `inputContributions` | `{ }` | narrows what the source's inputs and its own outputs (`self`) contribute: [Selecting what an input contributes](#selecting-what-an-input-contributes) |
 
 ```nix
-# home-manager-config/flake.nix
-outputs =
-  inputs@{ self, ... }:
-  let
-    specialArgs = { desktop_environment = "plasma"; };
-  in
+loginFlakeRef = [
   {
-    homeConfigurations = extLib.buildHomeConfigurations { inherit inputs system specialArgs; };
-    nixpkgsLibExtensionsLoginContext = {
-      inherit inputs specialArgs; # the SAME values passed above -- not a second copy
-    };
-  };
+    source = inputs.home-manager-config;
+    allowNixosConfig = true;
+    loginContextMode = "shared";
+    inputContributions.self.overlays = null; # not the source's own overlay
+  }
+];
 ```
 
-Nothing else changes on the consuming side -- `loginFlakeRef =
-inputs.home-manager-config;` picks this up automatically. A source that
-exports nothing simply builds with the consumer's own context -- the
-default described above -- which is fine as long as it needs nothing
-the consumer doesn't already have.
+`inputContributions` has the schema and the validation of the builder
+argument of that name, applied to the source's inputs (plus `self`, its own
+outputs); an unknown input, channel or entry throws and lists the valid
+ones. The consumer's own `inputContributions` never touch a source's
+inputs.
 
-The loginContext may also carry `homeModules` and `overlays`, which
-reach the source's users' homes as described below.
+A user's [`_defaults.nix`](#per-user-builder-arguments) gets the same
+`rootPath`, for the same reason: it is a file that came from the source.
+A flake's own `rootPath` -- the tree its own users come from -- is never
+treated as a foreign source for itself.
 
-**Standalone homes** (`mkHomeConfiguration`/`buildHomeConfigurations` --
-which is also how a **login-managed** home is built, so the same swap
-applies there) get the FULL swap: the context is built from the
-loginContext alone, so every builder argument it carries (`inputs`,
-`rootPath`, `specialArgs`, and core arguments such as `nixpkgs`,
-`overlays`, `allowedUnfreePackages`, `inputContributions`) applies, and
-the consumer's own copies of those do not. `pkgs`/`lib`/`home-manager`
-are derived from the source's `inputs`. This is unconditional -- there
-is no way to export only `specialArgs`/paths while leaving a standalone
-consumer's own `pkgs` alone. Export this once you're fine with every
-standalone consumer of your tree building against your own
-nixpkgs/home-manager too. A `homeModules` list in the loginContext is
-added to the home, before the consumer's own `homeModules`. `tags`,
-`group` and `homeAutoUpgrade*` are not read from a loginContext: they
-come from the consumer's own call.
-
-**System-managed homes and configuration.nix files** (built into a
-`mkNixosSystem` host -- the user is NOT in that host's `loginHomes`)
-always share the HOST's own `nixpkgs`, so a loginContext's own
-`nixpkgs`/`system`/`homeManager`/`patches`/`nixpkgsConfig`/
-`allowedUnfreePackages`/`permittedInsecurePackages` can never apply
-there (the build warns about them, see below). `rootPath` and
-`specialArgs` apply -- to a system-managed home.nix and to a trusted
-source's configuration.nix alike (e.g. one user's configuration.nix
-importing a sibling's the same way, via `rootPath`).
-
-The loginContext's `homeModules` and `overlays` apply to a
-system-managed home according to `loginContextMode`:
-
-- `"scoped"` (default): only to the homes of that source's users.
-  `homeModules` join the home's own module list; `overlays` are applied
-  on a package set private to that home (one extra nixpkgs evaluation
-  per such user, and none when the source has no `overlays`). The host's
-  `pkgs` and every other user's home are untouched. A path-valued
-  module the host also collects from its own inputs is deduplicated; an
-  INLINE module that both sides declare is not detected and fails with
-  the module system's "already declared" error -- see [Writing a
-  home.nix that works in every
-  mechanism](#writing-a-homenix-that-works-in-every-mechanism) for the
-  portable alternatives.
-- `"shared"`: nothing of them is applied, which is the cheapest (no
-  extra nixpkgs evaluation) and keeps the host's `pkgs` the single
-  source. The build warns, per user, naming the dropped keys -- except
-  for a path-valued module the host already collects, and an overlay
-  whose attribute names the host's `pkgs` already has.
-
-Set it host-wide with the `loginContextMode` builder argument (also in
-`_defaults`/`_groups`), or for one source in the wrapper form of
-`loginFlakeRef`, which wins:
-`loginFlakeRef = { source = inputs.home-manager-config; loginContextMode = "shared"; };`.
-`warnDroppedContext = false` in the same wrapper silences every warning
-about that source's loginContext (dropped `homeModules`/`overlays`, core
-keys, unknown keys). A source that already set `overlays` in its
-loginContext now has them applied per home in `"scoped"` mode; set
-`loginContextMode = "shared"` to keep the previous behaviour.
-
-The source's own auto-collected modules apply to its **home.nix**
-files only: the home modules exported by the inputs in its loginContext
-`inputs`, except those whose NAME the host's own `inputs` also has (a
-doubled, unfollowed input would otherwise declare its options twice).
-They are **never** collected for a `configuration.nix`: a NixOS system
-is far more likely to already carry the SAME logical input as the
-source, independently and without a `follows`, than a home-manager
+The home modules of the source's inputs are collected for its **home.nix**
+files only. They are **never** collected for a `configuration.nix`: a
+NixOS system is far more likely to already carry the SAME logical input
+as the source, independently and without a `follows`, than a home-manager
 module is -- collecting them once threw "option already declared" for a
-real source (`celler`, pulled in by both a consumer and, transitively,
-by home-manager-config). A home genuinely needing the nixpkgs revision
-only the source's own inputs carry must be login-managed instead -- add
-it to that host's `loginHomes`. What a source's home.nix may rely on in
-every mechanism is in [Writing a home.nix that works in every
+real source. What a source's home.nix may rely on in every mechanism is in
+[Writing a home.nix that works in every
 mechanism](#writing-a-homenix-that-works-in-every-mechanism).
 
-A user's own [`_defaults.nix`](#per-user-builder-arguments) gets the
-same `rootPath`/`inputs` too, for the same reason: it is also a file
-that came from the discovered source, not the consumer.
-
-Exporting this changes nothing about the source's OWN build: a flake's
-own `rootPath` -- the tree its own `home.nix`/`configuration.nix` come
-from -- is never treated as a loginContext source for itself, even
-though it now exports one for everyone else. Concretely:
-home-manager-config's own users still build with its own
-directly-passed `overlays`/`allowedUnfreePackages`, not the partial
-`rootPath`/`specialArgs`-only context a foreign consumer would get.
-
-Verify it took: build the consumer's `homeConfigurations."<user>"` (or
-`"<user>@<host>"`, or the system-managed host itself) and confirm a
-value you set via `specialArgs` actually reached it. An output-name
-typo (`nixpkgsLibExtensionsLoginContext` misspelled) is silently
-ignored, same failure mode as any other unrecognized flake output.
-
-This diagram recaps the mechanism once you've already decided to
-export -- see the criteria above to decide whether you need to at all:
+How each build mechanism uses a source's user:
 
 ```mermaid
 flowchart TD
-    A(["building a loginFlakeRef-discovered user's home.nix/configuration.nix"]) --> B{"is this the CONSUMER's<br/>own rootPath tree?"}
-    B -->|yes, always| C["consumer's own rootPath/specialArgs/<br/>auto-collected modules -- no swap, ever"]
-    B -->|no, a foreign source| D{"does the source export<br/>nixpkgsLibExtensionsLoginContext?"}
-    D -->|no| C
-    D -->|yes| E{"mkHomeConfiguration/buildHomeConfigurations<br/>(standalone or login-managed),<br/>or a mkNixosSystem host?"}
-    E -->|standalone/login-managed| F["FULL swap: source's own<br/>pkgs / lib / home-manager /<br/>rootPath / specialArgs / modules"]
-    E -->|system-managed host| G["source's rootPath / specialArgs --<br/>plus home modules from its inputs<br/>(names the host also has excluded)<br/>for home.nix, NEVER for configuration.nix.<br/>nixpkgs stays the HOST's own"]
-    G --> H{"loginContextMode"}
-    H -->|"scoped (default)"| I["source's homeModules + overlays<br/>for that source's users' homes only"]
-    H -->|shared| J["not applied -- warning<br/>names what was dropped"]
+    A(["a user discovered in a loginFlakeRef source"]) --> B{"flake value,<br/>or path/string source?"}
+    B -->|"path / string"| C["consumer's context unchanged"]
+    B -->|"flake value"| D{"which build?"}
+    D -->|"system-managed<br/>(mkNixosSystem host)"| E["host's pkgs / nixpkgs;<br/>source's rootPath, recovered specialArgs,<br/>input modules of ITS inputs (home.nix only),<br/>its homeModules.default"]
+    E --> H{"loginContextMode"}
+    H -->|"scoped (default)"| I["its overlays.default on a private<br/>pkgs for that source's users"]
+    H -->|shared| J["overlay not applied,<br/>warning"]
+    D -->|"consumer-built standalone<br/>(mkHomeConfiguration,<br/>buildHomeConfigurations)"| F["consumer's pkgs / lib / home-manager<br/>and builder arguments, plus the same<br/>source rootPath, specialArgs, modules, overlay"]
+    D -->|"login-managed<br/>(loginHomes)"| G["the source's own homeConfigurations<br/>output, built by the source"]
 ```
+
+#### Unfree packages: the host decides
+
+Whether an unfree package may be built is a decision of whoever builds
+and runs it, so it is the **host's** `allowedUnfreePackages` (or
+`nixpkgsConfig`), never something a source can grant itself: a source's
+own `allowedUnfreePackages` is neither carried to the host nor readable
+by it. The same host configuration applies to the host's `pkgs`, to every
+`config.nixpkgsLibExtensions.channels.<variant>` set and to a source
+user's private `pkgs`. When a package is refused, nixpkgs' own error names
+it ("Refusing to evaluate package 'claude-code-...' ... has an unfree
+license"), so the host's owner can see exactly what to consent to. A source
+should therefore list the unfree names its homes need in its own
+README/docs.
+
+Example: a source whose homes need `claude-code`, `claude-agent-acp`,
+`context-mode` and `languagetool` documents those four names, and each
+consumer that builds its users lists them:
+
+```nix
+extLib.buildNixosConfigurations {
+  _defaults = {
+    inherit inputs system;
+    loginFlakeRef = [ inputs.example-home-config ];
+    allowedUnfreePackages = [
+      "claude-code"
+      "claude-agent-acp"
+      "context-mode"
+      "languagetool"
+    ];
+  };
+}
+```
+
+The source's own builder call keeps its own `allowedUnfreePackages` for
+the homes it builds itself.
+
+### A source's own specialArgs
+
+A source's `home.nix` files may take extra module arguments that its own
+builder call passes as `specialArgs` (`{ servicePorts, ... }:`). When the
+The library reads them from the source's own built home, so nothing needs
+publishing:
+
+- **Where:** `homeConfigurations."<user>@<host>"` if the source has it, else
+  `homeConfigurations."<user>"`, read as `_module.specialArgs`. Names the
+  library owns or the module system injects (`inputs`, `rootPath`,
+  `extLib`, `builderPkgs`, `modulesPath`, `pkgs`, `lib`, `config`,
+  `options`, `username` and the `nixpkgsLibExtensions.*` option names: the
+  names reserved for `specialArgs`) are removed; what is left is the
+  source's own values, nested attrsets and functions included. On the real home-manager-config source this equals what it
+  publishes.
+- **Reaches:** the user's
+  `home.nix` and what it imports by path, **including an `imports` list
+  decided by the argument**, and a trusted source's `configuration.nix`.
+  Options or `_module.args` set by a module cannot do that last part
+  (`_module.args` resolves only after module collection and recurses if used
+  in `imports`).
+- **Falls back to the consumer's own arguments**, silently, when the
+  source has no `homeConfigurations`, has none for that user (a user with
+  only a `configuration.nix`, or one the source did not build), is a path
+  or string, or reading its home throws (a broken builder-level module in
+  the *source's* own build must not break the consumer's).
+- **Another system:** if the source's home was built for a different
+  `system` than the host (read from its `pkgs`), derivation-valued
+  arguments are dropped, at any depth of attrsets and lists (an attrset
+  with an `outPath` that is not a derivation, such as a flake input, is
+  kept and not searched), and one warning per source and host names the
+  source, both systems and the dropped arguments
+  (`warnDroppedContext = false;` in the source's wrapper silences it).
+  Functions and plain data are kept. With equal systems nothing is dropped
+  and nothing is warned.
+- **Cost:** about 0.7 s per source on the real home-manager-config (the
+  home's modules are collected, its `config` and package set are not
+  evaluated), once per user, shared within a build. A home that was not
+  built by this library works too: its `extraSpecialArgs` are what is
+  recovered.
+- **Limits:** only the output for that user is read, so a value that
+  exists only in the source's own flake is not recovered, and the set
+  cannot be chosen or overridden from the consumer's side. `_defaults.nix`
+  function files never receive `specialArgs`, published or recovered.
+
+### Which input modules a home gets
+
+The `homeModules.default` of flake inputs are collected automatically
+(see [What your inputs contribute
+automatically](#what-your-inputs-contribute-automatically)).
+Each home gets the modules of exactly ONE set of inputs, chosen by where
+its user was discovered. Only the call's explicit `homeModules` and the
+library's own modules (the `nixpkgsLibExtensions.*` options, the
+`home.stateVersion` default, the auto-upgrade options) reach every home.
+
+| The user was discovered in | Input modules the home gets |
+|---|---|
+| the consumer's own tree | the consumer's inputs |
+| a flake source | that source's own `inputs` (narrowed by the wrapper's `inputContributions`) |
+| a path or string source, or a flake value without `inputs` | the consumer's inputs |
+
+```mermaid
+flowchart LR
+    CI["consumer's inputs"] --> CU["consumer-tree users<br/>path/string-source users"]
+    SA["source A's inputs"] --> UA["source A's users"]
+    SB["source B's inputs"] --> UB["source B's users"]
+    EX["explicit homeModules +<br/>library modules"] --> CU
+    EX --> UA
+    EX --> UB
+```
+
+A source's own `homeModules.default` is collected too, as an input named
+`self`: [A source's own outputs](#a-sources-own-outputs).
+
+Because the two sets never meet in one home, an input the consumer and
+a source both have under the same name cannot declare its options twice:
+each side uses its own copy. If the source should use the consumer's
+revision, say so in the consumer's `flake.nix`:
+
+```nix
+# consumer flake.nix
+inputs = {
+  sops-nix.url = "github:example/sops-nix";
+  home-manager-config = {
+    url = "github:example/home-manager-config";
+    inputs.sops-nix.follows = "sops-nix"; # one copy of sops-nix for both
+  };
+};
+```
+
+### A source's own outputs
+
+A source's own `homeModules.default` and `overlays.default` are applied
+to **that source's users only**. The
+library reads them like an input named `self` (the same default /
+sole-entry rule and [`inputContributions`](#selecting-what-an-input-contributes)
+as any input; the consumer narrows them with the source wrapper's
+`inputContributions.self.<channel> = null`):
+
+- `homeModules.default` joins each of the source's users' module list.
+- `overlays.default` is applied on a `pkgs` private to each of the
+  source's users' homes (`loginContextMode = "scoped"`, the default);
+  the host's `pkgs`, and every other home, are untouched, and a source
+  without overlays costs no extra nixpkgs evaluation. With
+  `loginContextMode = "shared"` it is not applied and the build warns
+  (`warnDroppedContext` silences it).
+- A source that exports several `homeModules`/`overlays` entries and no
+  `default` makes the collector throw for its users, as it does for any
+  input; name the entry or switch it off in the wrapper's
+  `inputContributions.self`.
+
+```nix
+# example-home-config/flake.nix
+outputs = inputs@{ self, ... }: {
+  homeModules.default = ./modules/greeting.nix;
+  overlays.default = final: prev: { greeter = final.callPackage ./pkgs/greeter.nix { }; };
+  homeConfigurations = extLib.buildHomeConfigurations { inherit inputs system; };
+};
+```
+
+```nix
+# consumer: `ana` comes from example-home-config, `cora` from its own tree
+extLib.mkNixosSystem {
+  inherit inputs;
+  hostname = "laptop";
+  system = "x86_64-linux";
+  loginFlakeRef = [ inputs.example-home-config ];
+}
+# ana's home: the greeting module, and pkgs.greeter (on ana's pkgs only)
+# cora's home: neither; the host's pkgs have no `greeter`
+```
+
+When the same flake is **also one of the consumer's own `inputs`**, the
+consumer's top-level collection treats it as any input:
+
+| | the consumer's own users | the source's users |
+|---|---|---|
+| `homeModules.default` | applied (their input modules are the consumer's) | applied once, from the source's own outputs |
+| `overlays.default` | in the host's `pkgs`, i.e. **host-wide** | already in the host's `pkgs`, so not applied a second time |
+
+So with the source as an input, its `overlays.default` reaches the whole
+host. To keep it to the source's users, switch the consumer's collection
+off: `inputContributions.example-home-config.overlays = null;` -- the
+source's users then still get it, scoped. (Any `inputContributions`
+entry on that input's `overlays` counts as the consumer reshaping it, so
+the source's own is applied on top.)
 
 ### Selecting which users apply to a host
 
@@ -896,57 +1013,59 @@ One `users/<name>/home.nix` is evaluated by up to three builds (see
 [Two home mechanisms](#two-home-mechanisms)):
 
 1. **the source's own standalone build** -- the flake that owns the
-   file calls `buildHomeConfigurations` itself;
-2. **a consumer's login-managed build** -- the consumer's
-   `buildHomeConfigurations`/`buildConfigurations` builds it from the
-   source (`loginFlakeRef`) for the login bootstrap;
+   file calls `buildHomeConfigurations` itself. This is also what a
+   **login-managed** user gets: `home-manager switch --flake
+   <loginFlakeRef>#<user>` activates the home that flake's
+   `homeConfigurations` holds;
+2. **a consumer-built standalone home** -- the consumer's
+   `mkHomeConfiguration`/`buildHomeConfigurations` builds it from the
+   source (`loginFlakeRef`);
 3. **a consumer's system-managed build** -- the consumer's
    `mkNixosSystem` host builds it through home-manager's NixOS module.
 
 The file may rely only on what **all** of them provide. The source's own
 builder call is the one place it is easy to hand a home something the
-other two never see. Publishing `homeModules`/`overlays` in the
-loginContext closes that gap at the cost of one more thing to keep in
-sync; the portable alternatives below need no such copy.
+other two never see; the portable alternatives below need no copy.
 
 ### What reaches which build
 
-Rows are arguments of a **source's own** builder call. The last four
-columns say whether the same argument has an effect when a consumer
-builds that source's user. "Only via loginContext" means the source
-must also list it in its [`nixpkgsLibExtensionsLoginContext`](#a-source-flakes-own-builder-context).
+Rows are arguments of a **source's own** builder call. The last two
+columns say whether the same argument has an effect when a consumer builds
+that source's user. [What a source flake brings](#what-a-source-flake-brings)
+lists what is automatic.
 
-| Argument in the source's call | Own standalone build | Consumer, login-managed | Consumer, system-managed |
+| Argument in the source's call | Own standalone build (also login-managed) | Consumer-built standalone | Consumer, system-managed |
 |---|---|---|---|
-| `inputs`, `rootPath`, `specialArgs` | yes | only via loginContext | only via loginContext (module arguments of the source's files) |
-| `overlays` | yes | only via loginContext | only via loginContext, on that home's own `pkgs` (`loginContextMode = "scoped"`, the default); dropped with a warning in `"shared"` |
-| `nixpkgs`, `patches`, `homeManager` | yes | only via loginContext | **never** (warns) |
-| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | only via loginContext | **never** -- the host's own (warns) |
-| `inputContributions` | yes | only via loginContext | only via loginContext, and only for collecting home modules from the source's inputs |
-| `homeModules` | yes | only via loginContext | only via loginContext (`"scoped"`); dropped with a warning in `"shared"` |
+| `inputs` | yes | **never** (the consumer's `inputs`) | **never** (the consumer's `inputs`) |
+| `specialArgs` | yes | recovered from the source's own built home | the same (module arguments of the source's files) |
+| `rootPath` | yes | the source's own tree | the same, per user |
+| `overlays` | yes | **never** | **never** |
+| `nixpkgs`, `patches`, `homeManager` | yes | **never** (the consumer's call) | **never** (the host's) |
+| `allowedUnfreePackages`, `permittedInsecurePackages`, `nixpkgsConfig` | yes | **never** (the consumer's call) | **never** (the host's) |
+| `inputContributions` | yes | the wrapper's `inputContributions` decides, for the source's inputs | the same |
+| the home modules its inputs export | yes | yes (the source's own inputs, as the home's whole auto-collected set) | yes, the same: never the consumer's |
+| `homeModules` | yes | **never** | **never** |
 | `tags`, `group`, `homeAutoUpgrade*` | yes | the consumer's own call decides | the consumer's own call decides |
-| `homeModules.default` / `overlays.default` **exported as flake outputs** | yes, when `self` is in `inputs` | yes (via loginContext `inputs`, which holds the source's `self`) | yes, when the consumer has the source as one of its flake `inputs` (see below) |
+| `homeModules.default` / `overlays.default` **exported as flake outputs** | yes, when `self` is in `inputs` | yes, automatically | yes, automatically, for that source's users only: the module in their module list, the overlay on a `pkgs` private to the home (`"scoped"`; with `"shared"` it is dropped with a warning) |
 
 What a system-managed home always gets, whatever the source does: the
 host's `pkgs` (home-manager's `useGlobalPkgs`; in `"scoped"` mode a
-home whose source published `overlays` gets that set plus the overlays), the host's
+home whose source exports `overlays.default` gets that set plus the overlay), the host's
 `nixpkgsLibExtensions.*` options -- including `channels`, backed by the
-HOST's `nixpkgs-*` inputs, overlays and unfree allow-list -- and the
-modules and overlays the host collected from its own inputs. If the
-source has a loginContext, the home modules exported by the source's
-inputs are added too, except inputs whose **name** the host also has
-(that exclusion is what stops a doubled input from declaring an option
-twice; the source's own `self` is such a name whenever the host's
-`inputs` has a `self`, so a source's own exports reach the host through
-the host's input on it instead). The source's NixOS modules are never
-collected from a loginContext.
+HOST's `nixpkgs-*` inputs, overlays and unfree allow-list -- the
+overlays the host collected from its own inputs, and the explicit
+`homeModules` of the call. The home modules of inputs come from the
+user's own origin only ([Which input modules a home
+gets](#which-input-modules-a-home-gets)): a source user's home does NOT
+get modules the host collected from the host's own inputs. The source's
+NixOS modules are never collected.
 
 ### How the failure shows up
 
 When an argument is dropped the home fails to evaluate, on the
-system-managed (or login-managed) build only. With `loginContextMode =
-"shared"` the build also warns, before the error, which loginContext keys
-were dropped for which user:
+consumer-built builds only. With `loginContextMode = "shared"` the build
+also warns, before the error, that the source's `overlays.default` was
+dropped for which user:
 
 ```
 error: The option `home-manager.users.alice.services.portableProbe' does not exist.
@@ -972,17 +1091,15 @@ flowchart TD
     A --> C{"a package that is<br/>not in nixpkgs?"}
     A --> D{"a newer nixpkgs set?"}
     A --> E{"an unfree package?"}
-    B --> B1["export homeModules.default<br/>from the source flake"]
+    B --> B1["export homeModules.default<br/>from the source flake<br/>(reaches that source's users automatically)"]
     C --> C1["module `package` option defaulting to<br/>pkgs.callPackage -- no overlay (preferred)"]
-    C --> C2["or a NARROW exported overlays.default<br/>(reaches EVERY host's pkgs)"]
+    C --> C2["or a NARROW exported overlays.default<br/>(that source's users only; host-wide too<br/>if the source is also a consumer input)"]
     D --> D1["config.nixpkgsLibExtensions.channels.&lt;variant&gt;.pkg<br/>+ a nixpkgs-&lt;variant&gt; input on every consumer"]
     E --> E1["name it in allowedUnfreePackages of<br/>EVERY builder that evaluates the home"]
 ```
 
 Never reach for the source's builder-level `overlays` or `homeModules`
-for something the home needs: those exist only in the source's own build,
-unless the source also lists them in its loginContext (which every consumer
-then has to apply).
+for something the home needs: those exist only in the source's own build.
 
 ### Example 1: a newer package set
 
@@ -1022,13 +1139,12 @@ extLib.buildHomeConfigurations {
 ```
 
 ```nix
-# RIGHT: export it; consumers collect it from their input on this flake.
+# RIGHT: export it; the source's users get it from `loginFlakeRef` alone.
 # example-home-config/flake.nix
 {
   outputs = inputs@{ self, ... }: {
     homeModules.default = ./modules/greeting.nix;
     homeConfigurations = extLib.buildHomeConfigurations { inherit inputs system; };
-    nixpkgsLibExtensionsLoginContext = { inherit inputs; };
   };
 }
 ```
@@ -1048,16 +1164,13 @@ extLib.buildHomeConfigurations {
 }
 ```
 
-Because the flake is one of the consumer's `inputs`, the consumer
-collects **everything** it exports under the conventions in [What your
-inputs contribute automatically](#what-your-inputs-contribute-automatically)
--- also a `nixosModules.default` or `overlays.default`, which then reach
-the host itself. Narrow or switch that off per channel with
-`inputContributions."example-home-config".nixosModules = null;` (see
-[Selecting what an input
-contributes](#selecting-what-an-input-contributes)). A module exported
+The source's own `homeModules.default` and `overlays.default` reach only
+that source's users, whether or not the flake is also one of the
+consumer's `inputs` (rules and the interaction when it is:
+[A source's own outputs](#a-sources-own-outputs)). A module exported
 only as a non-`default` entry among several needs an explicit selection
-there too.
+([Selecting what an input
+contributes](#selecting-what-an-input-contributes)).
 
 ### Example 3: a custom package
 
@@ -1699,7 +1812,7 @@ For every flake input, by convention:
 | Input exports                    | Effect                       |
 |----------------------------------|------------------------------|
 | `nixosModules.default`           | imported into every host     |
-| `homeModules.default`            | added to every home          |
+| `homeModules.default`            | added to the homes of that input's flake (see [per origin](#which-input-modules-a-home-gets)) |
 | `overlays.default`               | applied to `pkgs`            |
 | `libOverlays.default`            | merged into the system `lib` |
 | `lib`                            | namespaced: `lib.<name>.*`   |

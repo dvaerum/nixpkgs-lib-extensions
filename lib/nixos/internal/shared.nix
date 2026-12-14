@@ -42,13 +42,21 @@
     discoverHostsForUser
     resolveUsers
     loginFlakeRefSources
-    loginContextForUser
     checkLoginContextMode
     contextInputsAndRootPathFor
-    homeModulesFromLoginContext
+    sourceHomeModules
+    sourceOwnOverlays
+    consumerCollectsOverlaysOf
+    recoverSpecialArgs
+    recoveryWarningMessage
     wrapModuleWithOverrides
     ;
-  inherit (import ./context.nix { inherit lib self; }) coreArgNames mkContextCore mkContext;
+  inherit (import ./context.nix { inherit lib self; })
+    coreArgNames
+    mkContextCore
+    mkContext
+    reservedSpecialArgNames
+    ;
   inherit (import ./mk-system.nix { inherit lib self; }) mkSystem;
   inherit (import ./mk-home.nix { inherit lib self; }) mkHome;
   inherit (import ./hosts-args.nix { inherit lib self; })

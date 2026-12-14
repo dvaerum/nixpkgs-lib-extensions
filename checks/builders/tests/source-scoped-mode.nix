@@ -1,9 +1,8 @@
-# What a `loginFlakeRef` source's `nixpkgsLibExtensionsLoginContext` does
-# for a SYSTEM-managed home: `homeModules` and `overlays` apply to that
-# one home ("scoped", the default) or are dropped with a warning
-# ("shared"). Also pins the standalone merge of `homeModules`, the mode
-# resolution, and the warnings for keys a system-managed home never
-# applies. Uses the fixtures of tree-portable-source: the source's users
+# What a `loginFlakeRef` source's own `homeModules.default` and
+# `overlays.default` do for a SYSTEM-managed home: the module always reaches
+# that source's users; the overlay applies to that one home ("scoped", the
+# default) or is dropped with a warning ("shared"). Also pins the standalone
+# merge of `homeModules`, the mode resolution and the wrapper keys. Uses the fixtures of tree-portable-source: the source's users
 # need a module option (uses-greeting) or an overlay attribute.
 {
   lib,
@@ -30,21 +29,16 @@ let
 
   mkSource =
     {
-      context ? { },
+      outputs ? { },
       wrapper ? { },
+      # inputs only the SOURCE has: its homes get their modules, the consumer's do not
+      sourceInputs ? { },
     }:
     let
       self = {
         outPath = toString sourceDir;
       };
-      flake = self // {
-        nixpkgsLibExtensionsLoginContext = {
-          inputs = inputs // {
-            inherit self;
-          };
-        }
-        // context;
-      };
+      flake = self // { inputs = inputs // sourceInputs; } // outputs;
     in
     if wrapper == { } then flake else wrapper // { source = flake; };
 
@@ -91,7 +85,7 @@ let
 
   homesOf = h: h.config.home-manager.users;
   probeOf = h: u: (homesOf h).${u}.home.sessionVariables.SCOPED_PROBE;
-  ctxWarnings = h: lib.filter (lib.hasInfix "nixpkgsLibExtensionsLoginContext") h.config.warnings;
+  ctxWarnings = h: lib.filter (lib.hasInfix "standard output `overlays.default`") h.config.warnings;
   quiet = h: ctxWarnings h == [ ];
 
   greeting = h: u: (homesOf h).${u}.services.portableProbe.greeting;
@@ -111,8 +105,8 @@ let
       // args
     );
 
-  moduleSource = mkSource { context.homeModules = [ greetingModule ]; };
-  overlaySource = mkSource { context.overlays = [ scopedOverlay ]; };
+  moduleSource = mkSource { outputs.homeModules.default = greetingModule; };
+  overlaySource = mkSource { outputs.overlays.default = scopedOverlay; };
 in
 {
   # -- scoped (default): homeModules ---------------------------------------
@@ -122,19 +116,6 @@ in
       source = moduleSource;
       users = [ "uses-greeting" ];
     }) "uses-greeting" == "hello";
-
-  lcs-scoped-empty-lists-are-fine =
-    let
-      h = host {
-        source = mkSource {
-          context = {
-            homeModules = [ ];
-            overlays = [ ];
-          };
-        };
-      };
-    in
-    quiet h && probeOf h "uses-channel" == "absent";
 
   # -- scoped: overlays ----------------------------------------------------
 
@@ -171,7 +152,7 @@ in
       has = h: lib.elem libraryFile (pkgsDefinitions h);
     in
     !(has (host {
-      source = mkSource { context.homeModules = [ greetingModule ]; };
+      source = mkSource { outputs.homeModules.default = greetingModule; };
       extra.homeModules = [
         probeModule
         probe
@@ -189,14 +170,14 @@ in
 
   lcs-scoped-same-path-module-is-deduplicated =
     greeting (host {
-      source = moduleSource;
-      users = [ "uses-greeting" ];
-      extraInputs = {
-        dup = {
+      source = mkSource {
+        outputs.homeModules.default = greetingModule;
+        sourceInputs.dup = {
           outPath = "/nix/store/scoped-dup-greeting";
           homeModules.default = greetingModule;
         };
       };
+      users = [ "uses-greeting" ];
     }) "uses-greeting" == "hello";
 
   # Pins the documented limit: only path-valued modules are deduplicated.
@@ -213,14 +194,14 @@ in
     in
     !(builtins.tryEval (
       greeting (host {
-        source = mkSource { context.homeModules = [ inline ]; };
-        users = [ "uses-greeting" ];
-        extraInputs = {
-          dup = {
+        source = mkSource {
+          outputs.homeModules.default = inline;
+          sourceInputs.dup = {
             outPath = "/nix/store/scoped-dup-inline";
             homeModules.default = inline;
           };
         };
+        users = [ "uses-greeting" ];
       }) "uses-greeting"
     )).success;
 
@@ -233,65 +214,24 @@ in
     in
     probeOf h "uses-channel" == "from-source-overlay" && h.pkgs ? scoped-probe;
 
-  # The source's `self` is dropped by the name rule, as for its auto-collected modules.
-  lcs-scoped-source-self-homemodules-still-excluded =
-    let
-      selfModule = {
-        home.sessionVariables.SOURCE_SELF_MODULE = "applied";
-      };
-      source = mkSource { };
-      withSelfModule = source // {
-        nixpkgsLibExtensionsLoginContext = source.nixpkgsLibExtensionsLoginContext // {
-          inputs = source.nixpkgsLibExtensionsLoginContext.inputs // {
-            self = source.nixpkgsLibExtensionsLoginContext.inputs.self // {
-              homeModules.default = selfModule;
-            };
-          };
-        };
-      };
-      h = host {
-        source = withSelfModule;
-        extraInputs.self = {
-          outPath = toString exampleDir;
-        };
-      };
-    in
-    !((homesOf h).uses-channel.home.sessionVariables ? SOURCE_SELF_MODULE);
-
   # -- scoped: standalone ----------------------------------------------------
 
   lcs-standalone-merges-source-then-call-homemodules =
     let
       home = standalone (mkSource {
-        context.homeModules = [
+        outputs.homeModules.default.imports = [
           greetingModule
           (orderModule "/order-1-source")
         ];
       }) { homeModules = [ (orderModule "/order-2-consumer") ]; };
     in
     home.config.services.portableProbe.greeting == "hello"
-    # the module list is source, then call; the module system lists a
-    # later module's list items first
+    # the source's own module comes before the call's own
     &&
       ordered home.config.home.sessionPath == [
-        "/order-2-consumer"
         "/order-1-source"
+        "/order-2-consumer"
       ];
-
-  lcs-standalone-own-build-ignores-own-loginContext =
-    let
-      source = mkSource { context.homeModules = [ (orderModule "/order-1-source") ]; };
-      home = myLib.mkHomeConfiguration {
-        inputs = inputs // {
-          self = source;
-        };
-        inherit system;
-        username = "uses-greeting";
-        traceDiscoveredUsers = false;
-        homeModules = [ greetingModule ];
-      };
-    in
-    ordered home.config.home.sessionPath == [ ];
 
   # -- scoped / shared order ------------------------------------------------
 
@@ -299,7 +239,7 @@ in
     let
       h = host {
         source = mkSource {
-          context.homeModules = [
+          outputs.homeModules.default.imports = [
             greetingModule
             (orderModule "/order-1-source")
           ];
@@ -318,42 +258,21 @@ in
 
   # -- shared: nothing applied, a warning says what was dropped ---------------
 
-  lcs-shared-applies-nothing =
+  lcs-shared-applies-the-module-but-not-the-overlay =
     let
       h = host {
         source = mkSource {
-          context = {
-            homeModules = [ greetingModule ];
-            overlays = [ scopedOverlay ];
+          outputs = {
+            homeModules.default = greetingModule;
+            overlays.default = scopedOverlay;
           };
         };
         mode = "shared";
       };
     in
-    !((homesOf h).uses-channel.services ? portableProbe) && probeOf h "uses-channel" == "absent";
+    (homesOf h).uses-channel.services ? portableProbe && probeOf h "uses-channel" == "absent";
 
-  lcs-shared-warns-with-dropped-keys-user-source-and-docs =
-    let
-      w = ctxWarnings (host {
-        source = mkSource {
-          context = {
-            homeModules = [ greetingModule ];
-            overlays = [ scopedOverlay ];
-          };
-        };
-        mode = "shared";
-      });
-    in
-    lib.length w == 1
-    && lib.all (s: lib.hasInfix s (lib.head w)) [
-      "`uses-channel`"
-      "`homeModules`, `overlays`"
-      "Writing a home.nix that works in every mechanism"
-      "loginContextMode"
-      "warnDroppedContext"
-    ];
-
-  lcs-shared-warning-names-only-the-dropped-keys =
+  lcs-shared-warns-with-user-output-and-docs =
     let
       w = ctxWarnings (host {
         source = overlaySource;
@@ -361,104 +280,70 @@ in
       });
     in
     lib.length w == 1
-    && lib.hasInfix "`overlays` (" (lib.head w)
-    && !(lib.hasInfix "`homeModules`" (lib.head w));
-
-  lcs-shared-quiet-when-module-path-already-collected = quiet (host {
-    source = moduleSource;
-    mode = "shared";
-    extraInputs = {
-      dup = {
-        outPath = "/nix/store/scoped-dup-greeting";
-        homeModules.default = greetingModule;
-      };
-    };
-  });
-
-  lcs-shared-warns-for-inline-module-even-if-equal =
-    let
-      inline = { };
-    in
-    !(quiet (host {
-      source = mkSource { context.homeModules = [ inline ]; };
-      mode = "shared";
-      extraInputs = {
-        dup = {
-          outPath = "/nix/store/scoped-dup-inline";
-          homeModules.default = inline;
-        };
-      };
-    }));
+    && lib.all (s: lib.hasInfix s (lib.head w)) [
+      "`uses-channel`"
+      "Writing a home.nix that works in every mechanism"
+      "What a source flake brings"
+      "loginContextMode"
+      "warnDroppedContext"
+    ];
 
   lcs-shared-quiet-when-overlay-attributes-already-in-host-pkgs-without-forcing-them = quiet (host {
-    source = mkSource { context.overlays = [ poisonOverlay ]; };
+    source = mkSource { outputs.overlays.default = poisonOverlay; };
     mode = "shared";
     extra.overlays = [ hostPoisonOverlay ];
   });
 
   lcs-shared-warns-when-overlay-attributes-are-missing-in-host-pkgs =
     !(quiet (host {
-      source = mkSource { context.overlays = [ poisonOverlay ]; };
+      source = mkSource { outputs.overlays.default = poisonOverlay; };
       mode = "shared";
     }));
 
-  lcs-shared-warning-silenced-per-source = quiet (host {
+  lcs-shared-overlay-warning-silenced-per-source = quiet (host {
     source = mkSource {
-      context = {
-        homeModules = [ greetingModule ];
-        overlays = [ scopedOverlay ];
-        nixpkgs = inputs.nixpkgs;
-        someUnknownKey = true;
-      };
+      outputs.overlays.default = scopedOverlay;
       wrapper.warnDroppedContext = false;
     };
     mode = "shared";
   });
 
-  lcs-no-new-keys-no-warning = quiet (host {
+  lcs-no-outputs-no-warning = quiet (host {
     source = mkSource { };
     mode = "shared";
   });
 
-  lcs-no-new-keys-no-warning-scoped = quiet (host {
+  lcs-no-outputs-no-warning-scoped = quiet (host {
     source = mkSource { };
   });
 
   # -- mode resolution -------------------------------------------------------
 
   lcs-mode-default-is-scoped =
-    (homesOf (host {
-      source = moduleSource;
-    })).uses-channel.services
-      ? portableProbe;
+    probeOf (host { source = overlaySource; }) "uses-channel" == "from-source-overlay";
 
   lcs-mode-host-shared-applies-to-all-sources =
-    !(homesOf (host {
-      source = moduleSource;
+    probeOf (host {
+      source = overlaySource;
       mode = "shared";
-    })).uses-channel.services
-      ? portableProbe;
+    }) "uses-channel" == "absent";
 
   lcs-mode-per-source-wins-over-host =
     let
       scopedSource = mkSource {
-        context.homeModules = [ greetingModule ];
+        outputs.overlays.default = scopedOverlay;
         wrapper.loginContextMode = "scoped";
       };
       sharedSource = mkSource {
-        context.homeModules = [ greetingModule ];
+        outputs.overlays.default = scopedOverlay;
         wrapper.loginContextMode = "shared";
       };
     in
-    (homesOf (host {
+    probeOf (host {
       source = scopedSource;
       mode = "shared";
-    })).uses-channel.services
-      ? portableProbe
-    && !(homesOf (host {
-      source = sharedSource;
-    })).uses-channel.services
-      ? portableProbe;
+    }) "uses-channel" == "from-source-overlay"
+    && probeOf (host { source = sharedSource; }) "uses-channel" == "absent";
 
   lcs-mode-invalid-host-value-throws =
     !(builtins.tryEval
@@ -472,7 +357,7 @@ in
     !(builtins.tryEval
       (host {
         source = mkSource {
-          context.homeModules = [ greetingModule ];
+          outputs.homeModules.default = greetingModule;
           wrapper.loginContextMode = "bogus";
         };
       }).config.warnings
@@ -482,7 +367,7 @@ in
     !(builtins.tryEval
       (host {
         source = mkSource {
-          context.homeModules = [ greetingModule ];
+          outputs.homeModules.default = greetingModule;
           wrapper.loginContextModes = "scoped";
         };
       }).config.warnings
@@ -490,59 +375,13 @@ in
 
   # -- keys a system-managed home can never apply -----------------------------
 
-  lcs-core-keys-warn-in-both-modes =
-    let
-      source = mkSource {
-        context = {
-          nixpkgs = inputs.nixpkgs;
-          nixpkgsConfig = { };
-          patches = [ ];
-        };
-      };
-      check =
-        mode:
-        let
-          w = ctxWarnings (host {
-            inherit source mode;
-          });
-        in
-        lib.length w == 1
-        && lib.hasInfix "`nixpkgs`, `patches`, `nixpkgsConfig`" (lib.head w)
-        && lib.hasInfix "loginHomes" (lib.head w);
-    in
-    check "scoped" && check "shared";
-
-  lcs-unknown-keys-warn-in-both-modes =
-    let
-      source = mkSource { context.someUnknownKey = true; };
-      check =
-        mode:
-        let
-          w = ctxWarnings (host {
-            inherit source mode;
-          });
-        in
-        lib.length w == 1 && lib.hasInfix "`someUnknownKey`" (lib.head w);
-    in
-    check "scoped" && check "shared";
-
-  lcs-read-keys-never-warn = quiet (host {
-    source = mkSource {
-      context = {
-        specialArgs = { };
-        rootPath = sourceDir;
-        inputContributions = { };
-      };
-    };
-  });
-
   # -- gaps --------------------------------------------------------------------
 
   lcs-scoped-two-users-same-source-both-get-it =
     let
       h = host {
         source = mkSource {
-          context.overlays = [ scopedOverlay ];
+          outputs.overlays.default = scopedOverlay;
         };
         users = [
           "uses-channel"
@@ -577,4 +416,78 @@ in
       };
     in
     probeOf h "uses-channel" == "from-source-overlay";
+
+  # -- gaps: one user from two sources, loginHomes users -----------------------
+
+  # The same username in two sources is rejected by the registry whatever
+  # the modes or per-source keys: no source's option can be silently picked.
+  lcs-same-user-from-two-sources-throws =
+    let
+      a = mkSource {
+        outputs.homeModules.default = greetingModule;
+        wrapper.loginContextMode = "shared";
+      };
+      b = mkSource {
+        outputs.overlays.default = scopedOverlay;
+        wrapper = {
+          loginContextMode = "scoped";
+          warnDroppedContext = false;
+        };
+      };
+      throws =
+        mode:
+        !(builtins.tryEval
+          (host {
+            source = a;
+            inherit mode;
+            extra.loginFlakeRef = [
+              a
+              b
+            ];
+          }).config.warnings
+        ).success;
+    in
+    throws null && throws "scoped" && throws "shared";
+
+  # Warnings describe system-managed homes only: a loginHomes user is
+  # built standalone at first login, so its source's keys never warn,
+  # whatever the per-source mode or `warnDroppedContext`.
+  lcs-loginhomes-user-gets-no-context-warning =
+    let
+      outputs.overlays.default = scopedOverlay;
+      warns =
+        wrapper:
+        ctxWarnings (host {
+          source = mkSource { inherit outputs wrapper; };
+          single = true;
+          users = [ "uses-greeting" ];
+          extra.loginHomes = [ "uses-greeting" ];
+        });
+      mixed = ctxWarnings (host {
+        source = mkSource {
+          inherit outputs;
+          wrapper.loginContextMode = "shared";
+        };
+        single = true;
+        users = [
+          "uses-greeting"
+          "uses-channel"
+        ];
+        extra.loginHomes = [ "uses-greeting" ];
+      });
+    in
+    warns { loginContextMode = "shared"; } == [ ]
+    &&
+      warns {
+        loginContextMode = "shared";
+        warnDroppedContext = true;
+      } == [ ]
+    &&
+      warns {
+        loginContextMode = "shared";
+        warnDroppedContext = false;
+      } == [ ]
+    && lib.length mixed == 1
+    && lib.hasInfix "home of `uses-channel`" (lib.head mixed)
+    && !(lib.hasInfix "uses-greeting" (lib.head mixed));
 }

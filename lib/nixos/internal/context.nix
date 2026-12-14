@@ -469,6 +469,28 @@ let
     channels = null;
   };
 
+  # Every name a `specialArgs` may not redefine: the builder-owned ones,
+  # the option-backed ones and the module system's own. Also what recovery
+  # of a source's specialArgs (registry.nix) strips from the source's built
+  # home, which carries them next to the source's own. A name added to
+  # `builderOwned` below must be added here too
+  # (checks/builders/tests/source-recovered-specialargs.nix pins it).
+  reservedSpecialArgNames = [
+    "inputs"
+    "rootPath"
+    "extLib"
+    "builderPkgs"
+  ]
+  ++ lib.attrNames optionBackedReserved
+  ++ [
+    "username"
+    "pkgs"
+    "lib"
+    "config"
+    "options"
+    "modulesPath"
+  ];
+
   mkContext =
     givenCore:
     {
@@ -538,17 +560,7 @@ let
       # specialArg of one of those names overrides the module system's own
       # wiring (nixpkgs warns about `specialArgs.pkgs`; the others break in
       # quieter ways).
-      reserved =
-        builderOwned
-        // optionBackedReserved
-        // {
-          username = null;
-          pkgs = null;
-          lib = null;
-          config = null;
-          options = null;
-          modulesPath = null;
-        };
+      reserved = lib.genAttrs reservedSpecialArgNames (_: null);
       shadowed = lib.attrNames (lib.intersectAttrs reserved specialArgs);
       shadowCheck =
         if shadowed == [ ] then
@@ -585,5 +597,6 @@ in
     mkContextCore
     mkContext
     optionBackedReserved
+    reservedSpecialArgNames
     ;
 }

@@ -666,14 +666,13 @@ let
       homeFor =
         username: hostname:
         let
-          # `inputs`/`rootPath` come from `username`'s OWN loginContext
-          # when they were discovered from a foreign `loginFlakeRef`
-          # source that declared one -- otherwise the caller's own, same
-          # as before. Same bug class as home.nix/configuration.nix: a
+          # `rootPath` is the discovering source's own tree when `username`
+          # came from a foreign `loginFlakeRef` flake source -- otherwise the
+          # caller's own. Same bug class as home.nix/configuration.nix: a
           # `_defaults.nix` using `rootPath` needs the SOURCE's own tree.
           contextFor =
             hostname:
-            (contextInputsAndRootPathFor fnName (resolved.userLoginContext or { }) username (checked.inputs) (
+            (contextInputsAndRootPathFor resolved username (checked.inputs) (
               checked.rootPath or (checked.inputs.self or null)
             ))
             // {
@@ -765,7 +764,6 @@ let
             {
               tree = { };
               untrustedUsers = [ ];
-              userLoginContext = { };
             }
           else
             plan.${firstHost}.registry;
@@ -798,8 +796,9 @@ let
             let
               contextFor =
                 hostname:
-                (contextInputsAndRootPathFor fnName (registry.userLoginContext or { }) u (defaultsArgs.inputs or { }
-                ) (defaultsArgs.rootPath or (defaultsArgs.inputs.self or null)))
+                (contextInputsAndRootPathFor registry u (defaultsArgs.inputs or { }) (
+                  defaultsArgs.rootPath or (defaultsArgs.inputs.self or null)
+                ))
                 // {
                   extLib = self;
                   username = u;
@@ -863,7 +862,7 @@ let
                 let
                   contextFor =
                     hn:
-                    (contextInputsAndRootPathFor fnName (registry.userLoginContext or { }) u (p.args.inputs or { }) (
+                    (contextInputsAndRootPathFor registry u (p.args.inputs or { }) (
                       p.args.rootPath or (p.args.inputs.self or null)
                     ))
                     // {

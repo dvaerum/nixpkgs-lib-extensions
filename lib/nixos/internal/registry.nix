@@ -10,6 +10,7 @@ let
     detectHomeManager
     isNixpkgsTree
     ;
+  inherit (import ./context.nix { inherit lib self; }) reservedSpecialArgNames;
 
   # Registry values must be directories: a path literal or an absolute string
   # pointing at an existing directory.
@@ -303,6 +304,7 @@ let
           trusted = value.allowNixosConfig or false;
           loginContextMode = value.loginContextMode or null;
           warnDroppedContext = value.warnDroppedContext or true;
+          inputContributions = value.inputContributions or { };
           isRootPath = false;
         }
     else
@@ -311,6 +313,7 @@ let
         trusted = false;
         loginContextMode = null;
         warnDroppedContext = true;
+        inputContributions = { };
         isRootPath = false;
       };
 
@@ -319,6 +322,7 @@ let
     "allowNixosConfig"
     "loginContextMode"
     "warnDroppedContext"
+    "inputContributions"
   ];
 
   loginContextModes = [
@@ -338,18 +342,8 @@ let
       } -- got `${toString mode}`.";
 
   # `isRootPath = true` marks the ONE entry that is the consumer's own
-  # identity, never a foreign source -- see `scanOne`'s use of it: a
-  # flake's own `rootPath` (default `inputs.self`) may ALSO happen to
-  # export `nixpkgsLibExtensionsLoginContext` (for OTHER consumers'
-  # benefit, e.g. home-manager-config exporting it for a THIRD flake to
-  # use), and probing it here would rebuild that flake's OWN users with
-  # a fresh core -- losing whatever `overlays`/`allowedUnfreePackages`/
-  # `nixpkgsConfig` the ACTUAL build call passed directly (a loginContext
-  # normally carries only `inputs`/`specialArgs`), since a
-  # login-context-sourced ctx is built from scratch rather than sharing
-  # the one this build already has. Caught
-  # deploying home-manager-config's own switch once it started exporting
-  # this for OTHERS to consume.
+  # identity, never a foreign source: it has no `sourceRoot` (its own files
+  # already see the consumer's `rootPath`).
   loginFlakeRefSources =
     loginFlakeRef: rootPath:
     if loginFlakeRef == null then
@@ -390,43 +384,13 @@ let
       traceDiscoveredUsers,
     }:
     let
-      # A source flake may export its OWN builder context -- the same
-      # vocabulary `mkContext` accepts (`inputs`, `specialArgs`, ...) --
-      # as a top-level flake output, `nixpkgsLibExtensionsLoginContext`.
-      # Deliberately NOT nested under `nixpkgsLibExtensions.*` -- that
-      # name is already the NixOS/home-manager OPTION namespace
-      # (ext-options.nix), read out of a built `config`; this is a flake
-      # OUTPUT, read before any core exists, and docs-integrity's
-      # `ext-options-documented-in-guide` check treats every
-      # `nixpkgsLibExtensions.<name>` mention in the guide as a claim
-      # about a declared OPTION -- reusing the prefix here would make a
-      # doc mention of this feature look like an undeclared option.
-      # Detected by shape, the same "check what it exports, not what
-      # it's called" convention `isNixpkgsTree`/`detectHomeManager`
-      # already use (inputs.nix). A source with no such export (a plain
-      # path, the common case, or a flake that simply doesn't declare
-      # one) yields `null` here, which is what keeps every EXISTING
-      # `loginFlakeRef` consumer unaffected. `lib.isAttrs source` first:
-      # a bare path/string source cannot carry attributes at all, and
-      # `?` on one throws rather than returning false. tryEval on top:
-      # an attrset shaped unexpectedly (some OTHER flake's arbitrary
-      # export of this name) must not break a caller not even using
-      # this feature -- same reasoning as `usersDirProbe` below.
-      loginContextOf =
-        source:
-        let
-          probe = builtins.tryEval (
-            if lib.isAttrs source then source.nixpkgsLibExtensionsLoginContext or null else null
-          );
-        in
-        if probe.success then probe.value else null;
-
       scanOne =
         {
           source,
           trusted,
           loginContextMode ? null,
           warnDroppedContext ? true,
+          inputContributions ? { },
           isRootPath ? false,
         }:
         # A flake input (attrset) or a path both name a real tree. A bare
@@ -436,9 +400,14 @@ let
         if source == null || (lib.isString source && !(builtins.hasContext source)) then
           {
             discovered = { };
-            inherit trusted loginContextMode warnDroppedContext;
+            inherit
+              trusted
+              loginContextMode
+              warnDroppedContext
+              inputContributions
+              ;
             usersDir = null;
-            loginContext = null;
+            sourceRoot = null;
           }
         else
           let
@@ -457,11 +426,14 @@ let
               trusted
               loginContextMode
               warnDroppedContext
+              inputContributions
               ;
             usersDir = if usersDirProbe.success then usersDirProbe.value else null;
-            # `isRootPath`: never probed for a loginContext -- see
-            # `loginFlakeRefSources`' own comment on that flag.
-            loginContext = if isRootPath then null else loginContextOf source;
+            # The flake value itself, as `inputs.self` is for the consumer: a
+            # bare `outPath` string would make `rootPath + /x` copy `/x`
+            # into the store. A path or string source does not say it is
+            # the root of anything.
+            sourceRoot = if isRootPath || !(lib.isAttrs source) || !(source ? outPath) then null else source;
           };
 
       scanned = map scanOne sources;
@@ -482,24 +454,24 @@ let
         # Per-source metadata that would otherwise be lost in the `tree`
         # flatten above -- same "survives the fold as a parallel map"
         # pattern `untrustedUsers` already establishes on this line.
-        userLoginContext = lib.foldl' (
-          acc: s: acc // (lib.genAttrs (lib.attrNames s.discovered) (_: s.loginContext))
+        userSourceRoot = lib.foldl' (
+          acc: s: acc // (lib.genAttrs (lib.attrNames s.discovered) (_: s.sourceRoot))
         ) { } scanned;
         # Same fold for the per-source options of the `{ source; ... }`
-        # wrapper, which only matter for a source that has a loginContext.
+        # wrapper.
         userSourceOptions = lib.foldl' (
           acc: s:
           acc
           // (lib.genAttrs (lib.attrNames s.discovered) (_: {
             loginContextMode = checkLoginContextMode "loginFlakeRef source ${toString s.usersDir}" s.loginContextMode;
-            inherit (s) warnDroppedContext;
+            inherit (s) warnDroppedContext inputContributions;
           }))
         ) { } scanned;
         result = {
           inherit
             tree
             untrustedUsers
-            userLoginContext
+            userSourceRoot
             userSourceOptions
             ;
         };
@@ -516,85 +488,222 @@ let
       in
       lib.foldl' (acc: msg: lib.trace msg acc) result traceMsgs;
 
-  # The loginContext (or `null`) a given user was discovered under --
-  # `userLoginContext` from `resolveUsers`' result, looked up by username.
-  # `null` means "no source declared one", the overwhelmingly common case
-  # today, which is what keeps every existing `loginFlakeRef` consumer
-  # unaffected: mk-home.nix/mk-system.nix build that user exactly as
-  # before whenever this is `null`.
-  loginContextForUser = userLoginContext: username: userLoginContext.${username} or null;
+  # The flake value of the source `username` was discovered in, or
+  # `null` for the consumer's own tree and for path/string sources.
+  sourceRootForUser = userSourceRoot: username: userSourceRoot.${username} or null;
+
+  # The per-source wrapper options of `username`'s source (the defaults for
+  # a user of the consumer's own tree).
+  sourceOptionsForUser =
+    userSourceOptions: username:
+    userSourceOptions.${username} or {
+      loginContextMode = null;
+      warnDroppedContext = true;
+      inputContributions = { };
+    };
 
   # Resolves the `inputs`/`rootPath` a `users/<u>/_defaults.nix`
-  # function-form file's context should see -- the discovering source's
-  # OWN, when `username` was found via a `loginFlakeRef` source that
-  # declared `nixpkgsLibExtensionsLoginContext`; otherwise the caller's
-  # own fallback, unchanged. Same bug class as home.nix/configuration.nix
-  # (mk-system.nix's `loginContextOverridesFor`): a `_defaults.nix` that
-  # uses `rootPath` (e.g. `homeModules = [ (rootPath + /shared/x.nix) ];`)
-  # needs the SOURCE's own tree, not the consumer's -- found by
-  # cross-checking every OTHER place a discovered user's own file
-  # resolves `rootPath`/`inputs`, after the home.nix/configuration.nix
-  # instances of this were fixed.
+  # function-form file's context should see: the discovering source's OWN
+  # `rootPath` (its flake value); otherwise the caller's own fallback. Same
+  # bug class as home.nix/configuration.nix (mk-system.nix's
+  # `sourceOverridesFor`): a `_defaults.nix` that uses `rootPath` (e.g.
+  # `homeModules = [ (rootPath + /shared/x.nix) ];`) needs the SOURCE's own
+  # tree, not the consumer's. `resolved` is `resolveUsers`' result.
   contextInputsAndRootPathFor =
-    fnName: userLoginContext: username: fallbackInputs: fallbackRootPath:
+    resolved: username: fallbackInputs: fallbackRootPath:
     let
-      sourceLoginContext = loginContextForUser userLoginContext username;
+      sourceRoot = sourceRootForUser (resolved.userSourceRoot or { }) username;
     in
-    if sourceLoginContext == null then
-      {
-        inputs = fallbackInputs;
-        rootPath = fallbackRootPath;
-      }
+    {
+      inputs = fallbackInputs;
+      rootPath = if sourceRoot == null then fallbackRootPath else sourceRoot;
+    };
+
+  # The auto-collected home-manager modules of ONE discovery origin, or
+  # `null` when the origin has no inputs to collect from (the consumer's own
+  # tree, a path or string source, a flake value without `inputs`): the
+  # caller then uses the consumer's. Computed WITHOUT a `pkgs` (a
+  # system-managed home uses the host's, see mk-system.nix's
+  # `useGlobalPkgs`), so only the module-collection half of
+  # `collectFromInputs` runs.
+  #
+  # Each home gets the modules of exactly ONE set of inputs -- its own
+  # origin's -- so two copies of one input (an unfollowed same-named input
+  # in consumer and source) can never meet in one home. A consumer who wants
+  # the source on its own revision sets
+  # `inputs.<source>.inputs.<name>.follows = "<name>"`.
+  #
+  # The inputs are the source flake's own `inputs` plus its own outputs as
+  # `self` (a flake's `inputs` does not list it), so its
+  # `homeModules.default` is collected like any input's; the source's
+  # wrapper `inputContributions` narrows them.
+  sourceHomeModules =
+    sourceRoot: inputContributions:
+    let
+      sourceInputs = if sourceRoot != null then sourceRoot.inputs or null else null;
+    in
+    if sourceInputs == null then
+      null
+    else
+      (collectFromInputs {
+        inputs = sourceInputs // {
+          self = sourceRoot;
+        };
+        inherit inputContributions;
+        baseLib = lib;
+      }).collected.homeModules;
+
+  # The source's own `overlays.default` (same default/sole-entry rule as any
+  # input's, narrowed by the wrapper's `inputContributions.self`) -- the
+  # source's own outputs only, never the overlays of its inputs.
+  sourceOwnOverlays =
+    sourceRoot: inputContributions:
+    lib.optionals (sourceRoot != null)
+      (collectFromInputs {
+        inputs = {
+          self = sourceRoot;
+        };
+        inputContributions = lib.filterAttrs (n: _: n == "self") inputContributions;
+        baseLib = lib;
+      }).collected.overlays;
+
+  # Whether a consumer's own top-level collection already puts the source's
+  # overlays into its package set: the source is one of `inputs` (same
+  # `outPath`) and no `inputContributions` entry reshapes that input's
+  # `overlays` channel (switching it off, or choosing entries).
+  consumerCollectsOverlaysOf =
+    inputs: inputContributions: sourceRoot:
+    sourceRoot != null
+    && lib.any (
+      n:
+      let
+        v = inputs.${n};
+        c = inputContributions.${n} or null;
+      in
+      lib.isAttrs v
+      && (v.outPath or null) == (sourceRoot.outPath or null)
+      && !(c != null && (lib.isFunction c || c ? overlays))
+    ) (lib.attrNames inputs);
+
+  # `value` without its derivations (at any depth of nested attrsets and
+  # lists), and the dotted/indexed path of each one dropped. An attrset that
+  # has an `outPath` but is no derivation (a flake input, say) is kept as it
+  # is and not walked into: such values are large and can reach themselves.
+  stripDerivations =
+    value:
+    let
+      walk =
+        path: v:
+        if lib.isDerivation v then
+          {
+            keep = false;
+            dropped = [ path ];
+          }
+        else if lib.isAttrs v && !(v ? outPath) then
+          let
+            r = lib.mapAttrs (n: walk (if path == "" then n else "${path}.${n}")) v;
+          in
+          {
+            keep = true;
+            value = lib.mapAttrs (_: x: x.value) (lib.filterAttrs (_: x: x.keep) r);
+            dropped = lib.concatMap (x: x.dropped) (lib.attrValues r);
+          }
+        else if lib.isList v then
+          let
+            r = lib.imap0 (i: walk "${path}[${toString i}]") v;
+          in
+          {
+            keep = true;
+            value = map (x: x.value) (lib.filter (x: x.keep) r);
+            dropped = lib.concatMap (x: x.dropped) r;
+          }
+        else
+          {
+            keep = true;
+            value = v;
+            dropped = [ ];
+          };
+      r = walk "" value;
+    in
+    {
+      inherit (r) value dropped;
+    };
+
+  # The extra module arguments of a source flake's home.nix files, read from
+  # the source's OWN built home -- `homeConfigurations."<user>@<host>"`,
+  # else `."<user>"`. `null` when nothing is recovered: no `homeConfigurations`
+  # output, none for this user, or the read throws. A throw is swallowed on
+  # purpose: it can only come from the source's own build of that home
+  # (e.g. a broken builder-level module), which a consumer's build of the
+  # same user does not run; failing there would turn a working fallback
+  # (today's behaviour) into an error.
+  #
+  # Reading `_module.specialArgs` forces that home's module collection (its
+  # `imports`), not its `config`; the source's system is read from `pkgs`,
+  # which does not instantiate a package set. Names the library owns or
+  # the module system injects (`reservedSpecialArgNames`) are stripped.
+  # When the source's home was built for another `system` than the
+  # consumer's, derivation-valued arguments are dropped (`dropped`) since they
+  # would be the wrong platform's.
+  recoverSpecialArgs =
+    {
+      sourceRoot,
+      username,
+      hostname,
+      system,
+    }:
+    let
+      homesProbe = builtins.tryEval (
+        if
+          sourceRoot != null && sourceRoot ? homeConfigurations && lib.isAttrs sourceRoot.homeConfigurations
+        then
+          sourceRoot.homeConfigurations
+        else
+          null
+      );
+      homes = if homesProbe.success then homesProbe.value else null;
+      name =
+        if homes == null then
+          null
+        else
+          lib.findFirst (n: homes ? ${n}) null (
+            lib.optional (hostname != null) "${username}@${hostname}" ++ [ username ]
+          );
+      home = homes.${name};
+      argsProbe = builtins.tryEval (
+        let
+          a = home._module.specialArgs;
+        in
+        builtins.seq (builtins.attrNames a) a
+      );
+      custom = removeAttrs argsProbe.value reservedSpecialArgNames;
+      systemProbe = builtins.tryEval home.pkgs.stdenv.hostPlatform.system;
+      sourceSystem = if systemProbe.success then systemProbe.value else null;
+      differs = sourceSystem != null && sourceSystem != system;
+      stripped = stripDerivations custom;
+    in
+    if name == null || !argsProbe.success then
+      null
     else
       {
-        inherit (sourceLoginContext) inputs;
-        # `or fallbackRootPath` here would be the SAME silent-substitution
-        # bug this whole helper exists to prevent -- a source's loginContext
-        # missing both `rootPath` and `inputs.self` must throw, matching
-        # `loginContextOverridesFor`'s (mk-system.nix) sibling check,
-        # not quietly hand `_defaults.nix` the CONSUMER's rootPath.
-        rootPath =
-          sourceLoginContext.rootPath or (sourceLoginContext.inputs.self
-            or (throw "nixpkgs-lib-extensions: ${fnName}: user `${username}`'s loginContext has no `rootPath` and its `inputs` has no `self` either -- nothing to resolve users/${username}/_defaults.nix's own `rootPath` context argument against.")
-          );
+        args = if differs then stripped.value else custom;
+        dropped = if differs then stripped.dropped else [ ];
+        inherit sourceSystem differs;
       };
 
-  # A loginContext's own auto-collected home-manager modules -- computed
-  # WITHOUT building a `pkgs` (no `system`/`nixpkgs` needed): a
-  # system-managed home cannot use a source's own package set anyway
-  # (see mk-system.nix's `useGlobalPkgs`), so only the module-collection
-  # half of `collectFromInputs` is needed here, over the loginContext's
-  # OWN `inputs`.
-  #
-  # `consumerInputs` EXCLUDES, by name, any input the loginContext's own
-  # `inputs` shares with it -- this is what stops the exact collision
-  # that got the NixOS-module equivalent (auto-collecting a trusted
-  # source's own configuration.nix-side modules) reverted outright: a
-  # real source (home-manager-config, `celler`) independently carrying
-  # the SAME-NAMED input as the consumer, unfollowed, so BOTH copies got
-  # auto-collected and threw "option already declared" the instant they
-  # merged into one evalModules call. Untested until a second real
-  # bug report surfaced the identical shape here too (mk-system.nix's
-  # per-user home-manager submodule DOES merge sharedModules/imports
-  # from both the consumer's own auto-collection and this one, unlike
-  # mk-home.nix's standalone path, which fully swaps rather than
-  # merging and so was never at risk). A same-NAME input is excluded
-  # outright rather than compared by content: this is exactly the
-  # signal an author forgetting a `follows` produces, and it costs
-  # nothing to skip when the consumer's own copy of that name (if it
-  # contributes anything) already covers it -- unlike nix-it-in/
-  # plasma-manager, whose names the reported bug's own consumer never
-  # had at all, so this exclusion never touches the case it was added
-  # for.
-  homeModulesFromLoginContext =
-    consumerInputs: loginContext:
-    (collectFromInputs {
-      inputs = removeAttrs loginContext.inputs (lib.attrNames consumerInputs);
-      inputContributions = loginContext.inputContributions or { };
-      baseLib = lib;
-    }).collected.homeModules;
+  recoveryWarningMessage =
+    {
+      where,
+      sourceRoot,
+      sourceSystem,
+      system,
+      dropped,
+    }:
+    "nixpkgs-lib-extensions: ${where}: the specialArgs recovered from loginFlakeRef source `${toString sourceRoot.outPath}` come from a home built for `${sourceSystem}`, but this build is for `${system}`: derivation-valued argument(s) ${
+      if dropped == [ ] then "(none)" else lib.concatMapStringsSep ", " (d: "`${d}`") dropped
+    } were dropped, plain data was kept. Silence with `warnDroppedContext = false;` in the source's `{ source; ... }` loginFlakeRef wrapper (docs/getting-started.md, \"What a source flake brings\").";
 
-  # Splices `overrides` (a loginContext's `rootPath`/`inputs`/
+  # Splices `overrides` (a source's `rootPath` and recovered
   # `specialArgs`) into a module VALUE and every module it transitively
   # `imports` by PATH -- needed because a real home.nix is rarely one
   # file: home-manager-config's own users/<u>/home.nix imports a sibling
@@ -635,7 +744,7 @@ let
     # an attrset (the input itself), which yields a string-with-context,
     # never a Path value -- `lib.isPath` alone missed this entirely, the
     # gap a synthetic path-literal-only fixture could not have caught
-    # (see checks/builders/tests/login-context.nix's nested-imports
+    # (see checks/builders/tests/source-flake-users.nix's nested-imports
     # cycle, added after this was found against the REAL
     # home-manager-config repo). `import` accepts a string path exactly
     # like a Path value, so both resolve the same way. `import`ing a
@@ -666,10 +775,15 @@ in
     loginFlakeRefSources
     discoverHostsForUser
     entryDirsFor
-    loginContextForUser
+    sourceRootForUser
+    sourceOptionsForUser
     checkLoginContextMode
     contextInputsAndRootPathFor
-    homeModulesFromLoginContext
+    sourceHomeModules
+    sourceOwnOverlays
+    consumerCollectsOverlaysOf
+    recoverSpecialArgs
+    recoveryWarningMessage
     wrapModuleWithOverrides
     ;
 }
