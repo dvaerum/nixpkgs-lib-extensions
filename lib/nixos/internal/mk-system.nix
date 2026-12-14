@@ -248,7 +248,7 @@ in
 
       # What is spliced into a system-managed HOME's own files: the source's
       # (rootPath, inputs, recovered specialArgs) with the user's own
-      # `_defaults.nix` `specialArgs` on top. `null` when there is nothing.
+      # `_defaults.nix` `specialArgs` on top (`{ }` when there is nothing).
       homeOverridesFor =
         u:
         let
@@ -259,8 +259,6 @@ in
         in
         if shadowed != [ ] then
           throw "nixpkgs-lib-extensions: host `${hostname}`: users/${u}/_defaults.nix `specialArgs` may not redefine the reserved name(s) ${lib.concatStringsSep ", " shadowed} -- they are builder-owned or module-system names (see the `specialArgs` entry of mkNixosSystem)."
-        else if base == null && userSpecialArgs == { } then
-          null
         else
           (if base == null then { } else base) // userSpecialArgs;
 
@@ -293,7 +291,7 @@ in
             overrides = sourceOverridesFor u;
             nixosModules = (resolveUser userTree hostname u).nixosModules;
           in
-          if overrides == null then nixosModules else map (wrapModuleWithOverrides overrides) nixosModules
+          map (wrapModuleWithOverrides (if overrides == null then { } else overrides)) nixosModules
       ) hostUsers;
 
       # SYSTEM-MANAGED HOMES: the home.nix of every user NOT in
@@ -545,7 +543,10 @@ in
                   # entirely (see its own doc comment in registry.nix).
                   # `userNixosConfigs` above needs the exact same
                   # override, hence the shared `sourceOverridesFor`.
-                  overrides = homeOverridesFor u;
+                  overrides = {
+                    username = u;
+                  }
+                  // homeOverridesFor u;
                   # the record already holds the user's own modules
                   userModules =
                     if (recordedNow u).homeModules then
@@ -560,16 +561,11 @@ in
                   # an `imports` list (see the comment above).
                   _module.args.username = u;
                   imports =
-                    (
-                      if overrides == null then
-                        (resolveUser userTree hostname u).homeModules
-                      else
-                        map (wrapModuleWithOverrides overrides) (resolveUser userTree hostname u).homeModules
-                    )
+                    map (wrapModuleWithOverrides overrides) (resolveUser userTree hostname u).homeModules
                     ++ userAutoHomeModules u
                     # the user's own `_defaults.nix` modules, after the
                     # source-level ones, with the same splice as its files
-                    ++ (if overrides == null then userModules else map (wrapModuleWithOverrides overrides) userModules)
+                    ++ map (wrapModuleWithOverrides overrides) userModules
                     ++ scopedSourceModules u;
                 }
               );

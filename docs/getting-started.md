@@ -2291,6 +2291,15 @@ contributes](#selecting-what-an-input-contributes).
 Home-manager modules additionally receive `username` (whose home) as a
 module argument.
 
+A module argument with a default (`{ optionalArg ? "none", ... }:`) in a user's
+`home.nix`, `configuration.nix` or a file they import uses its default
+unless `specialArgs` or one of the builder's own arguments (`rootPath`,
+`inputs`, `username`, a source's recovered `specialArgs`) supplies it.
+Plain nixpkgs modules reject such an argument. A value delivered only
+through `_module.args` (`pkgs`) is not seen by a default, so declare
+those without one. An argument without a default that nothing supplies
+fails with a message naming it.
+
 Anything you pass as `specialArgs = { ... };` is merged alongside the
 builder's own (a host adds to it with `extra.specialArgs`). The
 builder-owned names and the option-backed ones (`hostname`, `tags`,

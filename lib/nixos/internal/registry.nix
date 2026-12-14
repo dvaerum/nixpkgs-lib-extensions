@@ -956,10 +956,29 @@ let
   # argument 'pkgs'" -- caught against the REAL home-manager-config
   # repo (common/user/tmux/default.nix), which no synthetic fixture in
   # this suite happened to need `pkgs` to expose.
+  #
+  # An argument WITH a default (`{ optionalArg ? "none", ... }:`) is not
+  # resolved by nixpkgs' module system at all (it demands `_module.args.<name>`
+  # and fails); here it is left out of the call, so its default applies,
+  # unless the module system's own arguments (specialArgs, `lib`, `options`,
+  # ...) or `overrides` supply it (the `// moduleArgs // overrides` below).
+  # `_module.args` is deliberately NOT consulted for it: the module is
+  # called while its `imports` are being collected, when `config` cannot be
+  # read (infinite recursion), and which keys the call receives decides
+  # whether the default applies. So an argument delivered only through
+  # `_module.args` (home-manager's `pkgs`) must be declared without a default.
+  # A required argument that nothing supplies throws a named error.
   resolveArgsFor =
     overrides: f: moduleArgs:
-    (lib.mapAttrs (name: _: moduleArgs.${name} or moduleArgs.config._module.args.${name}) (
-      lib.functionArgs f
+    let
+      required =
+        name:
+        moduleArgs.${name} or (moduleArgs.config._module.args.${name}
+          or (throw "nixpkgs-lib-extensions: a module file needs the argument `${name}` (it has no default), but neither the module system, the specialArgs nor the library supplies it")
+        );
+    in
+    (lib.mapAttrs (name: _: required name) (
+      lib.filterAttrs (_: hasDefault: !hasDefault) (lib.functionArgs f)
     ))
     // moduleArgs
     // overrides;
@@ -980,7 +999,12 @@ let
     # wrapper) -- so that result is recursed into like any other value,
     # never called.
     if lib.isPath value || lib.isString value then
-      wrapModuleWithOverrides overrides (import value)
+      {
+        # what the module system would have taken from the path itself
+        _file = toString value;
+        key = toString value;
+        imports = [ (wrapModuleWithOverrides overrides (import value)) ];
+      }
     else if lib.isFunction value then
       moduleArgs: wrapModuleWithOverrides overrides (value (resolveArgsFor overrides value moduleArgs))
     else if lib.isAttrs value && value ? imports then

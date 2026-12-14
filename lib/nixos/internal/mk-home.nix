@@ -133,12 +133,14 @@ in
         let
           modules = (resolveUser userTree hostname username).homeModules;
         in
-        if sourceRoot != null then
-          map (wrapModuleWithOverrides (
+        map (wrapModuleWithOverrides (
+          {
+            inherit username;
+          }
+          // lib.optionalAttrs (sourceRoot != null) (
             sourceFileArgs sourceRoot // lib.optionalAttrs (recovered != null) recovered.args
-          )) modules
-        else
-          modules;
+          )
+        )) modules;
 
       # Same resolution mk-system.nix uses for the `nixpkgsLibExtensions.*`
       # options -- see its own comment on why this is builder-time only
