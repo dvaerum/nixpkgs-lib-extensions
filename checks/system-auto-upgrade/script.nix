@@ -54,8 +54,11 @@ let
   scripts = import ../../lib/nixos/internal/system-auto-upgrade-script.nix {
     inherit pkgs;
     systemdPackage = stub-systemd;
+    utilLinuxPackage = stub-systemd;
     extraInputs = [ stub-systemd ];
   };
+  # The same wrappers with NO stubs: the packages production uses.
+  realScripts = import ../../lib/nixos/internal/system-auto-upgrade-script.nix { inherit pkgs; };
 in
 pkgs.runCommand "nixos-upgrade-policy-script-test" { } ''
   set -x
@@ -623,6 +626,22 @@ pkgs.runCommand "nixos-upgrade-policy-script-test" { } ''
   # never run is not a failure
   rc=0; "$status" --only-news --pending-file "$TMPDIR/absent" --state-file "$TMPDIR/absent" || rc=$?
   [ "$rc" -eq 0 ]
+
+  # ── the REAL wrapper: every binary the policy script calls must be on its own PATH ──
+  # Everything above runs against stubs that replace systemd wholesale, so it
+  # cannot notice a binary the real package lacks. `wall` ships in util-linux,
+  # not systemd, and `wall: command not found` was found in production (the
+  # script's `|| true` hid it). Keep this list in step with the script.
+  real=${realScripts.policy}/bin/nixos-upgrade-policy
+  wrapper_path=$(sed -n 's/^export PATH="\(.*\):\$PATH"$/\1/p' "$real")
+  [ -n "$wrapper_path" ]
+  for b in wall shutdown loginctl systemctl systemd-run; do
+    grep -qw -- "$b" ${../../lib/nixos/scripts/nixos-upgrade-policy.sh}  # still a real call
+    PATH="$wrapper_path" command -v "$b" > /dev/null || {
+      echo "the real nixos-upgrade-policy wrapper has no '$b' on its PATH" >&2
+      exit 1
+    }
+  done
 
   touch $out
 ''

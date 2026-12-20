@@ -10,6 +10,9 @@
 {
   pkgs,
   systemdPackage ? pkgs.systemd,
+  # `wall` lives here, NOT in systemd -- a swappable argument for the same
+  # reason systemdPackage is
+  utilLinuxPackage ? pkgs.util-linux,
   extraInputs ? [ ],
 }:
 {
@@ -21,8 +24,10 @@
       pkgs.gawk # session-id column
       # loginctl (who is here), systemctl (the engine's result, reboot),
       # systemd-run (notify inside a user's manager, self-armed wakeups),
-      # wall and shutdown (the countdown a forced reboot announces).
+      # shutdown (the countdown a forced reboot announces).
       systemdPackage
+      # wall: the fallback when there is no desktop to notify
+      utilLinuxPackage
       # the notification itself, resolved by absolute path inside the
       # target user's manager -- the store is shared, so this works from
       # a system unit
