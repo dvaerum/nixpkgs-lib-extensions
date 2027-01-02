@@ -16,7 +16,7 @@
   bootstrap-script = import ./script.nix { inherit pkgs; };
   bootstrap-login-vm = import ./login-vm.nix { inherit pkgs myLib; };
   bootstrap-system-homes-vm = import ./system-homes-vm.nix {
-    inherit pkgs nixpkgs home-manager;
+    inherit pkgs home-manager;
   };
   bootstrap-switch-vm = import ./switch-vm.nix {
     inherit

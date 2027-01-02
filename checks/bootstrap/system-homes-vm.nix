@@ -17,7 +17,6 @@
 # part of the system closure), so no useNixStoreImage is needed.
 {
   pkgs,
-  nixpkgs,
   home-manager,
 }:
 pkgs.testers.runNixOSTest {
@@ -32,10 +31,10 @@ pkgs.testers.runNixOSTest {
     home-manager.sharedModules = [
       { home.file.".system-home-marker".text = "ok"; }
     ];
-    home-manager.users.alice = {
-      imports = [ ../example/users/alice/home.nix ];
-      home.stateVersion = nixpkgs.lib.trivial.release;
-    };
+    # The example's home.nix pins home.stateVersion itself. A second definition
+    # (this used to set the nixpkgs release) conflicts as soon as nixpkgs'
+    # release moves past that pin.
+    home-manager.users.alice.imports = [ ../example/users/alice/home.nix ];
 
     users.users.alice.isNormalUser = true;
   };
