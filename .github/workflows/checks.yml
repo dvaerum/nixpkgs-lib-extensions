@@ -45,11 +45,17 @@ jobs:
       # flake.lock so an input bump starts a fresh cache but still
       # restores the nearest older one; gc keeps it under the runner
       # cache budget.
+      #
+      # v7, not v6: v6 cannot restore a store installed by
+      # cachix/install-nix-action (tar permission errors on /nix/store --
+      # nix-community/cache-nix-action#296), and because the key then still
+      # "hit", it never saved a replacement: every run was cold. `nix-v7-`
+      # keeps the old, unusable caches from ever matching.
       - name: Cache the Nix store
-        uses: nix-community/cache-nix-action@v6
+        uses: nix-community/cache-nix-action@v7
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-v7-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-v7-${{ runner.os }}-
           gc-max-store-size-linux: 5G
 
       # ubuntu-latest runners expose /dev/kvm, which the VM tests require
