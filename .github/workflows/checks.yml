@@ -25,7 +25,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Nix
         uses: cachix/install-nix-action@v31
@@ -72,7 +72,7 @@ jobs:
       # handlers with the fix-binary (F) flag, so they keep working inside
       # nix build sandboxes.
       - name: Register qemu user emulation for aarch64
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: arm64
 
